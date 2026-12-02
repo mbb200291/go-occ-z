@@ -104,8 +104,8 @@ func (bfh *BackupFileHandler) LoadBackups() iter.Seq2[*BackupEntry, error] {
 				yield(nil, err)
 				return
 			}
-			var entry BackupEntry
-			if err := json.Unmarshal(line, &entry); err != nil {
+			entry, err := decodeBackupEntry(line)
+			if err != nil {
 				yield(nil, fmt.Errorf("decode backup entry: %w", err))
 				return
 			}
@@ -114,6 +114,25 @@ func (bfh *BackupFileHandler) LoadBackups() iter.Seq2[*BackupEntry, error] {
 			}
 		}
 	}
+}
+
+func decodeBackupEntry(line []byte) (BackupEntry, error) {
+	var record struct {
+		Target  *string
+		Exist   *bool
+		Content json.RawMessage
+	}
+	if err := json.Unmarshal(line, &record); err != nil {
+		return BackupEntry{}, err
+	}
+	if record.Target == nil || record.Exist == nil || record.Content == nil {
+		return BackupEntry{}, errors.New("backup record requires Target, Exist, and Content")
+	}
+	entry := BackupEntry{Target: *record.Target, Exist: *record.Exist}
+	if err := json.Unmarshal(record.Content, &entry.Content); err != nil {
+		return BackupEntry{}, fmt.Errorf("invalid Content: %w", err)
+	}
+	return entry, nil
 }
 
 // Commit writes the transaction and returns failures without rolling back.
@@ -167,6 +186,13 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 // Withdraw restores targets from backup entries.
 func Withdraw(txnId string, adpt TargetAdapter) error {
 	bfh := NewBackupFileHandler(txnId)
+	// Validate pass
+	for _, err := range bfh.LoadBackups() {
+		if err != nil {
+			return err
+		}
+	}
+	// Actual Restore Pass
 	for backEntry, err := range bfh.LoadBackups() {
 		if err != nil {
 			return err
