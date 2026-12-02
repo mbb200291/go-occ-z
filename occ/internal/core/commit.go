@@ -198,13 +198,13 @@ func Withdraw(txnId string, adpt TargetAdapter) error {
 			return err
 		}
 		target := backEntry.Target
-		if !backEntry.Exist {
-			if err := adpt.Delete(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if !backEntry.Exist { // Restore DELETE
+			if err := adpt.Delete(target); err != nil {
 				return fmt.Errorf("failed to revert created target %q: %w", target, err)
 			}
 			continue
 		}
-		ori, err := adpt.UnSerialize(backEntry.Content)
+		ori, err := adpt.UnSerialize(backEntry.Content) // Restore UPDATE & CREAET
 		if err != nil {
 			return fmt.Errorf("failed to unserialize backup for %q: %w", target, err)
 		}
@@ -216,8 +216,9 @@ func Withdraw(txnId string, adpt TargetAdapter) error {
 }
 
 // TargetAdapter reads and changes targets. Read reports a missing target as
-// (nil, false, nil). Write must create or replace. Delete must tolerate a
-// missing target, including during recovery.
+// (nil, false, nil). Write creates or replaces a target. Delete succeeds
+// even if the target is already absent. Both operations must be idempotent
+// because recovery may replay them after an interrupted rollback.
 // For power-loss recovery, successful Write and Delete calls must persist
 // their changes, including any directory entries they create or remove.
 type TargetAdapter interface {
