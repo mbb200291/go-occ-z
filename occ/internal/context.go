@@ -18,8 +18,8 @@ type OccContext struct {
 	adpt     core.TargetAdapter
 }
 
-// if data not in cache, read from source
-// if data in cache, read from cache
+// if data not in cache, read from source and return to client
+// else if data in cache, read from cache
 func (octx *OccContext) ReadData(target string) (any, bool, error) {
 	if _, exist := octx.dataRepo[target]; !exist {
 		data, exist, err := octx.adpt.Read(target)
@@ -33,15 +33,16 @@ func (octx *OccContext) ReadData(target string) (any, bool, error) {
 	return cached.value, cached.exists, nil
 }
 
-// 1. cache data will replace by provided data
-// 2. data will either create or replace target data
+// 1. Cache data will be replaced by provided data
+// 2. Data will either create or replace target data
 func (octx *OccContext) SetData(target string, data any) error { // will not read target first to determine existenc
 	octx.dataRepo[target] = cachedTarget{value: data, exists: true}
 	octx.writeSet.Add(target, true)
 	return nil
 }
 
-// DeleteData stages absence and remembers it for subsequent reads.
+// 1. Remove data in cache as blank
+// 2. Mark target in write set as absent
 func (octx *OccContext) DeleteData(target string) error {
 	octx.dataRepo[target] = cachedTarget{}
 	octx.writeSet.Add(target, false)
