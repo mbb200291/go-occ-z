@@ -10,17 +10,17 @@ func TestBackupFileHandler(t *testing.T) {
 	t.Chdir(t.TempDir())
 	h := NewBackupFileHandler("txn")
 	data := bytes.Repeat([]byte{0, 255, '\n'}, 30000)
-	if err := h.SaveBackup("file\nname", true, data); err != nil {
+	if err := h.SaveBackup(BackupEntry{Target: "file\nname", Exist: true, Content: data}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.SaveBackup("new", false, nil); err != nil {
+	if err := h.SaveBackup(BackupEntry{Target: "new", Exist: false}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Sync(); err != nil {
 		t.Fatal(err)
 	}
 	// Reopen through a fresh handler, as recovery does.
-	var entries []*BackupEntry
+	var entries []BackupEntry
 	for entry, err := range NewBackupFileHandler("txn").LoadBackups() {
 		if err != nil {
 			t.Fatal(err)
@@ -59,8 +59,8 @@ func TestBackupFileHandler(t *testing.T) {
 	if err := h.RemoveBackups(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(transactionDir("txn")); !os.IsNotExist(err) {
-		t.Fatalf("directory remains: %v", err)
+	if _, err := os.Stat(".occ/txn.jsonl"); !os.IsNotExist(err) {
+		t.Fatalf("backup remains: %v", err)
 	}
 	if err := h.RemoveBackups(); err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestBackupReadAndSyncErrors(t *testing.T) {
 	for _, err := range h.LoadBackups() {
 		t.Fatalf("missing backup should be empty: %v", err)
 	}
-	if err := h.SaveBackup("x", true, nil); err != nil {
+	if err := h.SaveBackup(BackupEntry{Target: "x", Exist: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(h.path(), []byte("broken\n"), 0600); err != nil {
