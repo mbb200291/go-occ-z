@@ -38,7 +38,7 @@ func (bfh *BackupFileHandler) path() string {
 
 // SaveBackup appends one record. Call Sync before changing its target.
 // A handler is used by one transaction at a time.
-func (bfh *BackupFileHandler) SaveBackup(target string, exist bool, content []byte) error {
+func (bfh *BackupFileHandler) SaveBackup(entry BackupEntry) error {
 	if err := os.MkdirAll(".occ", 0755); err != nil {
 		return err
 	}
@@ -46,7 +46,7 @@ func (bfh *BackupFileHandler) SaveBackup(target string, exist bool, content []by
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(file).Encode(BackupEntry{Target: target, Exist: exist, Content: content})
+	err = json.NewEncoder(file).Encode(entry)
 	return errors.Join(err, file.Close())
 }
 
@@ -82,14 +82,14 @@ func (bfh *BackupFileHandler) RemoveBackups() error {
 	return nil
 }
 
-func (bfh *BackupFileHandler) LoadBackups() iter.Seq2[*BackupEntry, error] {
-	return func(yield func(*BackupEntry, error) bool) {
+func (bfh *BackupFileHandler) LoadBackups() iter.Seq2[BackupEntry, error] {
+	return func(yield func(BackupEntry, error) bool) {
 		file, err := os.Open(bfh.path())
 		if os.IsNotExist(err) {
 			return
 		}
 		if err != nil {
-			yield(nil, err)
+			yield(BackupEntry{}, err)
 			return
 		}
 		defer file.Close()
@@ -101,15 +101,15 @@ func (bfh *BackupFileHandler) LoadBackups() iter.Seq2[*BackupEntry, error] {
 				return
 			}
 			if err != nil {
-				yield(nil, err)
+				yield(BackupEntry{}, err)
 				return
 			}
 			entry, err := decodeBackupEntry(line)
 			if err != nil {
-				yield(nil, fmt.Errorf("decode backup entry: %w", err))
+				yield(BackupEntry{}, fmt.Errorf("decode backup entry: %w", err))
 				return
 			}
-			if !yield(&entry, nil) {
+			if !yield(entry, nil) {
 				return
 			}
 		}
@@ -146,8 +146,8 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 		if err != nil {
 			return err
 		}
-		if !oldExists && newExists { // CREAT
-			if err := bfh.SaveBackup(target, false, nil); err != nil {
+		if !oldExists && newExists { // CREATE
+			if err := bfh.SaveBackup(BackupEntry{Target: target, Exist: false}); err != nil {
 				return err
 			}
 		} else if oldExists { // UPDATE or DELETE
@@ -155,11 +155,11 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 			if err != nil {
 				return err
 			}
-			if err := bfh.SaveBackup(target, true, oriB); err != nil {
+			if err := bfh.SaveBackup(BackupEntry{Target: target, Exist: true, Content: oriB}); err != nil {
 				return err
 			}
 		} else {
-			continue // The target is already absent.
+			continue // Attemp to remove a not exist target
 		}
 
 		if err = bfh.Sync(); err != nil {
