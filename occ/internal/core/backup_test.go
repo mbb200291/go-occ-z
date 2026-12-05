@@ -10,7 +10,8 @@ func TestBackupFileHandler(t *testing.T) {
 	t.Chdir(t.TempDir())
 	h := NewBackupFileHandler("txn")
 	data := bytes.Repeat([]byte{0, 255, '\n'}, 30000)
-	if err := h.SaveBackup(BackupEntry{Target: "file\nname", Exist: true, Content: data}); err != nil {
+	const target = "file\nname\xff"
+	if err := h.SaveBackup(BackupEntry{Target: target, Exist: true, Content: data}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.SaveBackup(BackupEntry{Target: "new", Exist: false}); err != nil {
@@ -27,7 +28,7 @@ func TestBackupFileHandler(t *testing.T) {
 		}
 		entries = append(entries, entry)
 	}
-	if len(entries) != 2 || entries[0].Target != "file\nname" || !entries[0].Exist || !bytes.Equal(entries[0].Content, data) || entries[1].Exist {
+	if len(entries) != 2 || entries[0].Target != target || !entries[0].Exist || !bytes.Equal(entries[0].Content, data) || entries[1].Exist {
 		t.Fatalf("unexpected backups: %v", entries)
 	}
 	f, err := os.OpenFile(h.path(), os.O_APPEND|os.O_WRONLY, 0)

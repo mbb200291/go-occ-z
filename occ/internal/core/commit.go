@@ -26,6 +26,12 @@ type BackupEntry struct {
 	Target  string
 }
 
+type backupEntryRecord struct {
+	TargetBytes []byte
+	Exist       bool
+	Content     []byte
+}
+
 func NewBackupFileHandler(txnId string) *BackupFileHandler {
 	return &BackupFileHandler{
 		txnId: txnId,
@@ -46,7 +52,11 @@ func (bfh *BackupFileHandler) SaveBackup(entry BackupEntry) error {
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(file).Encode(entry)
+	err = json.NewEncoder(file).Encode(backupEntryRecord{
+		TargetBytes: []byte(entry.Target),
+		Exist:       entry.Exist,
+		Content:     entry.Content,
+	})
 	return errors.Join(err, file.Close())
 }
 
@@ -118,17 +128,32 @@ func (bfh *BackupFileHandler) LoadBackups() iter.Seq2[BackupEntry, error] {
 
 func decodeBackupEntry(line []byte) (BackupEntry, error) {
 	var record struct {
-		Target  *string
-		Exist   *bool
-		Content json.RawMessage
+		TargetBytes json.RawMessage
+		Target      *string // Plain-text key in earlier JSONL files.
+		Exist       *bool
+		Content     json.RawMessage
 	}
 	if err := json.Unmarshal(line, &record); err != nil {
 		return BackupEntry{}, err
 	}
-	if record.Target == nil || record.Exist == nil || record.Content == nil {
-		return BackupEntry{}, errors.New("backup record requires Target, Exist, and Content")
+	if record.Exist == nil || record.Content == nil {
+		return BackupEntry{}, errors.New("backup record requires Exist and Content")
 	}
-	entry := BackupEntry{Target: *record.Target, Exist: *record.Exist}
+	entry := BackupEntry{Exist: *record.Exist}
+	if record.TargetBytes != nil {
+		if record.TargetBytes[0] != '"' {
+			return BackupEntry{}, errors.New("TargetBytes must be a base64 string")
+		}
+		var target []byte
+		if err := json.Unmarshal(record.TargetBytes, &target); err != nil {
+			return BackupEntry{}, fmt.Errorf("invalid TargetBytes: %w", err)
+		}
+		entry.Target = string(target)
+	} else if record.Target != nil {
+		entry.Target = *record.Target
+	} else {
+		return BackupEntry{}, errors.New("backup record requires a target")
+	}
 	if err := json.Unmarshal(record.Content, &entry.Content); err != nil {
 		return BackupEntry{}, fmt.Errorf("invalid Content: %w", err)
 	}
