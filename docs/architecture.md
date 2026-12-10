@@ -40,7 +40,7 @@ flowchart LR
         recovery[Recovery]
     end
 
-    journal[(.occ: lock, journals, backups)]
+    journal[(.occ: lock and JSONL backups)]
 
     caller --> startup
     startup --> manager
@@ -51,7 +51,7 @@ flowchart LR
     manager -->|fresh attempt| ctx
     manager --> process
     process -->|Execute in command order| cmd
-    cmd -->|GetData / SetData| ctx
+    cmd -->|ReadData / SetData / DeleteData| ctx
     ctx -->|read on cache miss| adapter
     txn -->|read and write sets| ctx
     process -->|register / remove| ongoing
@@ -67,9 +67,9 @@ flowchart LR
     adapter --> storage
 ```
 
-- `GetData` caches successful storage reads and records their targets in the read
-  set. `SetData` stages values and adds targets to the write set. The adapter must
-  return independent mutable data.
+- `ReadData` caches successful storage reads, including absent targets, and
+  records their keys in the read set. `SetData` stages creation or replacement.
+  `DeleteData` stages absence. Both update the write set.
 - `ongoingTxn` contains attempts from ReadTime registration until `Process` exits.
   `prevTxn` contains validating attempts and retained completed history. A conflict
   removes its own entry. Validation purges visited entries whose WriteTime is
@@ -102,23 +102,18 @@ flowchart TD
 
     validate -->|Pass| writes{Write set empty?}
     writes -->|Yes| success[Set WriteTime and return outcomes]
-    writes -->|No| backup[For each target: read and save original value]
-    backup --> logwrite[Append and sync WRITE record]
-    logwrite --> write[Adapter.Write staged value]
+    writes -->|No| backup[For each changed target: save and sync original state]
+    backup --> write[Adapter.Write or Adapter.Delete]
     write -->|Next target| backup
-    write -->|All targets written| committed[Append and sync COMMIT record]
-    committed -->|Success| cleanup[Schedule asynchronous cleanup]
-    cleanup --> success
+    write -->|All targets changed| unlink[Remove backup]
+    unlink -->|Success| sync[Sync backup directory]
+    sync -->|Success| success
+    sync -->|Error| uncertain[Panic with ErrCommitUncertain]
 
-    backup -->|Error| withdraw[Withdraw: inspect journal]
-    logwrite -->|Error| withdraw
-    write -->|Error| withdraw
-    committed -->|Error| withdraw
-    withdraw -->|Journal read or parse error| panicnode
-    withdraw --> found{Complete COMMIT found?}
-    found -->|Yes| success
-    found -->|No| rollback[Restore pending targets from backup and record REVERT]
-    rollback -->|Success, including cleanup| failed[Set WriteTime and return ErrCommit]
+    backup -->|Error| rollback[Withdraw: validate and replay backup]
+    write -->|Error| rollback
+    unlink -->|Error| rollback
+    rollback -->|Success| failed[Set WriteTime and return ErrCommit]
     rollback -->|Error| panicnode[Panic with ErrRollback]
 ```
 
@@ -134,26 +129,27 @@ Only a bare `ErrConflict` triggers retry. The same Command objects execute again
 with fresh transaction state. The exclusive fallback executes once. Successful
 outcomes are returned in command order.
 
-### Journal and recovery
+### Backups and recovery
 
-Each transaction uses `.occ/<txn-id>/journal` and `.occ/<txn-id>/backup/`.
-Commit processes one target at a time: backup, WRITE record, then adapter write.
-After all targets are written, it records COMMIT and schedules cleanup.
+Each transaction stores its original target states in `.occ/<txnID>.jsonl`.
+Before changing each target, Commit records whether it existed and backs up
+its value when present. Deleting an already absent target needs no backup.
+Commit removes the backup after the last change.
 
-`Withdraw` preserves data when it finds a complete COMMIT record. Otherwise it
-restores targets with outstanding WRITE records, appends REVERT, and cleans up.
-An incomplete journal suffix is truncated before appending recovery records.
-Directories with no journal are also cleaned up. If COMMIT is found after a
-commit error, `Process` returns success even if cleanup needs another attempt.
+`Withdraw` validates all complete JSONL records before restoring any target.
+It then reads the file again, writing back original values or deleting targets
+that were originally absent. The last partial line is ignored. The backup is
+kept if a restore operation fails. On the next attempt, restore starts from
+the beginning, so adapter writes and deletes must be idempotent.
 
-At startup, `NewManager` acquires the `.occ` lock and runs `Recovery`, which calls
-`Withdraw` for each transaction directory. Initialization errors release the lock.
-A successfully initialized manager retains it until process exit. After a rollback
-panic, restart with the same storage and working directory to run recovery.
+`NewManager` acquires the `.occ` lock and runs `Recovery` before serving
+transactions. A fatal storage panic marks the manager as needing recovery.
+Restart with the same adapter, working directory, and storage. The old
+journal format is unsupported.
 
-The adapter controls storage writes and flushing. Core syncs backup and journal
-files. Parent directory synchronization remains pending, so power-loss durability
-requires further work.
+The core syncs backup files. Power-loss recovery also depends on directory
+sync support and on the adapter persisting its changes. Windows skips directory
+sync and supports process restart recovery only.
 
 ## Source
 

@@ -1,12 +1,10 @@
-[![Unit tests](https://github.com/mbb200291/go-occ-z/actions/workflows/test.yml/badge.svg?branch=dev)](https://github.com/mbb200291/go-occ-z/actions/workflows/test.yml) <!-- pohw-badges:start -->
-[![PoHW Editing Evidence Score](https://raw.githubusercontent.com/mbb200291/go-occ-z/pohw-badges/editing.svg)](https://github.com/mbb200291/go-occ-z/blob/pohw-badges/REPORT.md) [![PoHW Monitored Coverage](https://raw.githubusercontent.com/mbb200291/go-occ-z/pohw-badges/coverage.svg)](https://github.com/mbb200291/go-occ-z/blob/pohw-badges/REPORT.md)
-<!-- pohw-badges:end -->
+[![Unit tests](https://github.com/mbb200291/go-occ-z/actions/workflows/test.yml/badge.svg?branch=dev)](https://github.com/mbb200291/go-occ-z/actions/workflows/test.yml)
 
 # go-occ-z
 
 - Optimistic concurrency control for Go, using backward validation.
   Based on [CMU Lecture #18](https://15445.courses.cs.cmu.edu/fall2024/schedule.html).
-- Journal files and backups support transaction rollback and recovery.
+- JSONL backups support transaction rollback and recovery.
 
 Early release. Production use requires further validation.
 
@@ -49,16 +47,18 @@ type XOR struct {
 }
 
 func (c XOR) Execute(ctx occ.Context) (any, error) {
-    data, err := ctx.GetData(c.Target)
+    data, exists, err := ctx.ReadData(c.Target)
     if err != nil {
         return nil, err
     }
     value, ok := data.(uint8)
-    if !ok {
+    if !exists || !ok {
         return nil, fmt.Errorf("target %q: expected uint8", c.Target)
     }
     value ^= c.Mask
-    ctx.SetData(c.Target, value)
+    if err := ctx.SetData(c.Target, value); err != nil {
+        return nil, err
+    }
     return value, nil
 }
 
@@ -83,18 +83,17 @@ Commands passed together to a single `Run` execute sequentially in one transacti
 
 ### Context during execution
 
-Inside `Execute`, use Context for all transaction reads and writes:
+- `ReadData(target)` returns `(value, exists, error)`. If the target
+  is missing, it returns `(nil, false, nil)`. OCC also tracks reads
+  that find a target missing.
+- `SetData(target, value)` saves the new value in the transaction.
+  At commit, OCC creates the target or replaces its value.
+- `DeleteData(target)` marks the target for deletion. At commit, if
+  the target is already missing, OCC skips it and saves no backup for it.
 
-| Method | Behavior |
-| --- | --- |
-| `GetData(target)` | Reads through the adapter when no private value exists. A successful read adds the target to the read set. |
-| `SetData(target, value)` | Stores a private value and adds the target to the write set. Storage changes during commit, after validation. |
-
-Later reads return the private value, including staged writes. Calling `SetData`
-first does not read the original value. Targets can be chosen during execution.
-
-Commands in one `Run` share a Context. Retries get a fresh one. Use it only during
-`Execute`, propagate read errors, and write only to existing targets.
+Commands in one transaction share the staged values. After `DeleteData`,
+`ReadData` reports that the target is absent. A later `SetData` makes it present
+again. Changes reach storage during commit after validation.
 
 ## Implement Command
 
@@ -117,19 +116,25 @@ var _ occ.Command = XOR{}
 
 ```go
 type TargetAdapter interface {
-    Read(target string) (any, error)
+    Read(target string) (any, bool, error)
     Write(target string, value any) error
+    Delete(target string) error
     Serialize(value any) ([]byte, error)
     UnSerialize(data []byte) (any, error)
 }
 ```
 
-- Use a consistent key for each target. `Read` must copy mutable data, including
-  nested maps and slices.
-- Methods must support concurrent calls. Writes must preserve unrelated targets
-  and finish the required storage flush before returning success.
-- If `Write` retains mutable input, keep a copy separate from the returned outcome.
-- `Write` handles commit and rollback. Serialization must preserve values across restarts.
+- Use the same target key for the same data. `Read` returns `(nil, false, nil)`
+  for an absent target and returns independent copies of mutable data.
+- Adapter methods may run concurrently and must preserve unrelated targets.
+- `Write` and `Delete` must be idempotent. If rollback is interrupted, recovery
+  starts from the beginning of the backup and may repeat either operation.
+  Writing the same value again must leave the target in the same state.
+  Deleting an already absent target must succeed.
+- For recovery after power loss, sync storage changes before returning success.
+  For file storage, sync file contents when writing and the parent directory
+  when creating or deleting files.
+- Serialization must preserve the original value for restoration after a restart.
 
 ## Options
 
@@ -154,16 +159,38 @@ manager, err := occ.NewManager(adapter, occ.Config{
 Provide all numeric fields when overriding. `MaxRetries: 0` goes straight to the
 exclusive attempt after the first conflict. Delays require `0 < BaseDelay <= MaxDelay`.
 
+## Create and delete demo
+
+The [matrix lifecycle demo](https://github.com/mbb200291/go-occ-z-usecase/tree/main/matrix-lifecycle)
+drops points onto a matrix. Each hit advances a cell through
+`absent → 1 → 0 → absent`. It shuffles exactly three hits per cell, runs
+them in parallel, and checks the matrix against the expected state after
+each round. With OCC, conflicting attempts retry and the final matrix is empty.
+
+From `.worktrees/go-occ-z-usecase/matrix-lifecycle`, compare the same workload:
+
+```sh
+go run . -n 2 -workers 12
+go run . -n 2 -workers 12 -no-occ
+```
+
+The direct mode can lose hits when concurrent requests read the same state.
+Its result can vary with scheduling. The demo uses the local OCC checkout
+with create and delete support.
+
 ## Notes
 
-- Transactions support updates to existing targets only.
-- Use Context only during `Execute` and let OCC manage its dependency sets.
-  Keep calls to the manager outside commands.
-- Keep `.occ`, the working directory, and its associated storage intact.
-  One manager owns each `.occ` directory until process exit.
-  A second manager gets `ErrDirectoryInUse`.
-- Locks are per directory. Ensure a single manager owns the underlying data.
-
+- Commands may run more than once. Use Context for transaction data, propagate read
+  errors, and avoid external side effects. Do not retain the context, modify its
+  dependency sets, or call the same manager recursively from a command.
+- Startup restores pending transactions from `.occ/<txnID>.jsonl`. Keep
+  `.occ` in the same working directory and tied to the same storage.
+- A panic with `ErrCommitUncertain` or `ErrRollback` marks the manager as
+  needing recovery. Later transaction attempts return `ErrRecoveryRequired`.
+  Transactions already in progress may finish. Restart for startup recovery.
+- One manager owns each `.occ` directory until process exit; another gets
+  `ErrDirectoryInUse`. Separate directories have separate locks, so prevent other
+  managers or applications from independently modifying the same data.
 ## Errors and recovery
 
 Use `errors.Is` for public errors and the underlying adapter/command error.
@@ -172,18 +199,19 @@ Use `errors.Is` for public errors and the underlying adapter/command error.
 must have non-nil values, including their underlying pointers.
 
 Command errors return `ErrExecute` without commit. Read errors propagated from
-`Context.GetData` also carry `ErrRead`. Commit failures trigger rollback and
-normally return `ErrCommit`. Rollback failure **panics** with `ErrRollback`. Stop
-the process and recover on restart before serving more transactions.
+`Context.ReadData` also carry `ErrRead`. Commit failures with a successful
+rollback return `ErrCommit`. Rollback failure panics with `ErrRollback`.
+If backup removal succeeds but directory sync fails, the commit outcome is
+uncertain and OCC panics with `ErrCommitUncertain`.
 
-Cleanup failures are logged and retried at startup. Transaction records are
-removed after completion. Keep a separate history if needed.
-File contents are synced, while parent directory synchronization remains pending.
-Power-loss durability requires further work. External readers may see intermediate writes.
+Keep the pending JSONL files for recovery. External readers may see intermediate
+writes. Power-loss recovery also requires the adapter to persist its changes.
+On Windows, OCC syncs backup files but skips directory sync. Power-loss
+durability is unavailable there.
 
-### Handling a rollback panic
+### Handling a recovery panic
 
-On rollback panic, exit and let your service manager restart the process.
+On a recovery panic, exit and let your service manager restart the process.
 `NewManager` runs recovery at startup. Preserve `.occ`, the working directory,
 storage, and adapter serialization format. The old manager holds its lock until exit.
 
@@ -192,8 +220,9 @@ storage, and adapter serialization format. The old manager holds its lock until 
 func runOrExit(mgr occ.Manager, cmds []occ.Command) ([]any, error) {
     defer func() {
         if p := recover(); p != nil {
-            if err, ok := p.(error); ok && errors.Is(err, occ.ErrRollback) {
-                log.Printf("rollback failed. Exiting for startup recovery: %v", err)
+            if err, ok := p.(error); ok &&
+                (errors.Is(err, occ.ErrRollback) || errors.Is(err, occ.ErrCommitUncertain)) {
+                log.Printf("Storage failure. Exiting for startup recovery: %v", err)
                 os.Exit(1)
             }
             panic(p)

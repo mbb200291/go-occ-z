@@ -1,7 +1,7 @@
-// Package occ provides optimistic transactions over existing storage targets.
+// Package occ provides optimistic transactions over storage targets.
 //
 // A manager executes commands against a private Context, validates their read
-// and write dependencies, and commits staged writes with a disk undo journal.
+// and write dependencies, and commits staged changes with a disk undo backup.
 // Only the outcomes of the successful attempt are returned. Commands must not
 // publish external side effects because validation can trigger re-execution.
 //
@@ -11,16 +11,11 @@
 // directories do not coordinate, even if their adapters access the same data.
 //
 // Adapters must be concurrency-safe and return independent mutable values.
-// Transactions support updates to existing targets, not creation or deletion.
-// Read errors must be propagated; absence is not a tracked dependency.
-// Reads outside this manager are not protected from intermediate writes.
+// Transactions can create, update, or delete targets. A successful read of an
+// absent target is tracked. Reads outside the manager may see intermediate writes.
 //
-// Commit failures trigger rollback. If rollback observes a complete COMMIT
-// record, Run reports success even if an earlier journal operation returned an
-// error. Rollback failure panics with ErrRollback and leaves recovery state.
-// Asynchronous cleanup failures are logged and retried at the next startup.
-// The journal does not provide a complete history of successful transactions.
-//
-// This experimental implementation does not claim power-loss durability:
-// journal files are synced, but directory entries are not explicitly synced.
+// Commit failures trigger rollback. Failed rollback or uncertain commit state
+// panics and marks the manager as needing recovery. Restart with the same
+// adapter and storage to recover pending JSONL backups. Adapter writes and
+// deletes must be idempotent so startup can replay an interrupted rollback.
 package occ

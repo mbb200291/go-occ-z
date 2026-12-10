@@ -3,7 +3,6 @@ package occ
 import (
 	"errors"
 	"fmt"
-	"github.com/mbb200291/go-occ-z/occ/internal/core"
 	"os"
 	"os/exec"
 	"strconv"
@@ -11,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mbb200291/go-occ-z/occ/internal/core"
 )
 
 type memoryAdapter struct {
@@ -20,16 +21,20 @@ type memoryAdapter struct {
 	failOnce   bool
 	failAt     int
 	alwaysFail bool
+	readErr    error
 }
 
-func (a *memoryAdapter) Read(k string) (any, error) {
+func (a *memoryAdapter) Read(k string) (any, bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.readErr != nil {
+		return nil, false, a.readErr
+	}
 	v, ok := a.values[k]
 	if !ok {
-		return nil, os.ErrNotExist
+		return nil, false, nil
 	}
-	return v, nil
+	return v, true, nil
 }
 func (a *memoryAdapter) Write(k string, v any) error {
 	a.mu.Lock()
@@ -42,6 +47,12 @@ func (a *memoryAdapter) Write(k string, v any) error {
 	}
 	return nil
 }
+func (a *memoryAdapter) Delete(k string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.values, k)
+	return nil
+}
 func (a *memoryAdapter) Serialize(v any) ([]byte, error)   { return []byte(strconv.Itoa(v.(int))), nil }
 func (a *memoryAdapter) UnSerialize(b []byte) (any, error) { return strconv.Atoi(string(b)) }
 
@@ -49,11 +60,11 @@ type commandFunc func(Context) (any, error)
 
 func (f commandFunc) Execute(c Context) (any, error) { return f(c) }
 func readValue(k string) Command {
-	return commandFunc(func(c Context) (any, error) { return c.GetData(k) })
+	return commandFunc(func(c Context) (any, error) { v, _, err := c.ReadData(k); return v, err })
 }
 func increment(k string) Command {
 	return commandFunc(func(c Context) (any, error) {
-		v, e := c.GetData(k)
+		v, _, e := c.ReadData(k)
 		if e != nil {
 			return nil, e
 		}
@@ -71,31 +82,9 @@ func testManager(t *testing.T) (*occManager, *memoryAdapter) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Production locks live until process exit. Release only in this serial test
-	// harness, after draining asynchronous cleanup and before restoring cwd.
 	t.Cleanup(func() {
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			entries, e := os.ReadDir(".occ")
-			if e != nil {
-				t.Error(e)
-				break
-			}
-			pending := false
-			for _, v := range entries {
-				pending = pending || v.IsDir()
-			}
-			if !pending {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Error("cleanup did not finish")
-				break
-			}
-			time.Sleep(time.Millisecond)
-		}
-		if e := mgr.lock.Close(); e != nil {
-			t.Error(e)
+		if err := mgr.lock.Close(); err != nil {
+			t.Error(err)
 		}
 	})
 	return mgr, a
@@ -109,7 +98,7 @@ func TestOutcomesAndReadYourWrites(t *testing.T) {
 	if fmt.Sprint(out) != "[1 1 2]" {
 		t.Fatal(out)
 	}
-	v, _ := a.Read("x")
+	v, _, _ := a.Read("x")
 	if v != 2 {
 		t.Fatal(v)
 	}
@@ -131,7 +120,7 @@ func TestCommandFailureDoesNotPublishOrRetry(t *testing.T) {
 	if out != nil || !errors.Is(e, ErrExecute) || !errors.Is(e, sentinel) || calls != 1 {
 		t.Fatalf("out=%v err=%v calls=%d", out, e, calls)
 	}
-	v, _ := a.Read("x")
+	v, _, _ := a.Read("x")
 	if v != 0 {
 		t.Fatal(v)
 	}
@@ -145,9 +134,10 @@ func TestWrappedConflictIsNotRetried(t *testing.T) {
 	}
 }
 func TestReadErrorIsPreserved(t *testing.T) {
-	m, _ := testManager(t)
+	m, a := testManager(t)
+	a.readErr = os.ErrPermission
 	_, e := m.Run([]Command{readValue("missing")})
-	if !errors.Is(e, ErrRead) || !errors.Is(e, os.ErrNotExist) || !errors.Is(e, ErrExecute) {
+	if !errors.Is(e, ErrRead) || !errors.Is(e, os.ErrPermission) || !errors.Is(e, ErrExecute) {
 		t.Fatal(e)
 	}
 }
@@ -158,7 +148,7 @@ func TestPartialWriteRollsBack(t *testing.T) {
 	if out != nil || !errors.Is(e, ErrCommit) {
 		t.Fatalf("out=%v err=%v", out, e)
 	}
-	v, _ := a.Read("x")
+	v, _, _ := a.Read("x")
 	if v != 0 || a.writes != 2 {
 		t.Fatalf("value=%v writes=%d", v, a.writes)
 	}
@@ -169,7 +159,7 @@ func TestConflictReexecutesWithFreshContext(t *testing.T) {
 	release := make(chan struct{})
 	var attempts atomic.Int32
 	cmd := commandFunc(func(c Context) (any, error) {
-		v, e := c.GetData("x")
+		v, _, e := c.ReadData("x")
 		if e != nil {
 			return nil, e
 		}
@@ -193,7 +183,7 @@ func TestConflictReexecutesWithFreshContext(t *testing.T) {
 	if err != nil || r.e != nil {
 		t.Fatalf("%v %v", err, r.e)
 	}
-	v, _ := a.Read("x")
+	v, _, _ := a.Read("x")
 	if attempts.Load() != 2 || v != 2 || len(r.o) != 1 || r.o[0] != 2 {
 		t.Fatalf("attempts=%d value=%v outcomes=%v", attempts.Load(), v, r.o)
 	}
@@ -212,7 +202,7 @@ func TestConcurrentIncrements(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	v, _ := a.Read("x")
+	v, _, _ := a.Read("x")
 	if v != count {
 		t.Fatal(v)
 	}
@@ -296,7 +286,7 @@ func TestMultiTargetRollback(t *testing.T) {
 		t.Fatalf("%v %v", out, e)
 	}
 	for _, k := range []string{"x", "y"} {
-		v, _ := a.Read(k)
+		v, _, _ := a.Read(k)
 		if v != 0 {
 			t.Fatalf("%s=%v", k, v)
 		}
@@ -315,20 +305,20 @@ func TestRollbackFailurePanicsAndPreservesRecovery(t *testing.T) {
 		t.Fatalf("panic=%v", caught)
 	}
 	a.alwaysFail = false
-	if _, e := core.Recovery(a); e != nil {
+	if e := core.Recovery(a); e != nil {
 		t.Fatal(e)
 	}
-	v, _ := a.Read("x")
+	v, _, _ := a.Read("x")
 	if v != 0 {
 		t.Fatal(v)
 	}
 }
 func TestStartupRecoveryFailureReleasesLock(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if e := os.MkdirAll(".occ/bad", 0700); e != nil {
+	if e := os.MkdirAll(".occ", 0700); e != nil {
 		t.Fatal(e)
 	}
-	if e := os.WriteFile(".occ/bad/journal", []byte("BROKEN\n"), 0600); e != nil {
+	if e := os.WriteFile(".occ/bad.jsonl", []byte("BROKEN\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
 	a := &memoryAdapter{}
@@ -353,7 +343,7 @@ func TestDisjointTransactionsDoNotRetry(t *testing.T) {
 	for _, key := range []string{"x", "y"} {
 		go func(k string) {
 			_, e := m.Run([]Command{commandFunc(func(c Context) (any, error) {
-				v, e := c.GetData(k)
+				v, _, e := c.ReadData(k)
 				if e != nil {
 					return nil, e
 				}

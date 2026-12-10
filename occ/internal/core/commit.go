@@ -2,342 +2,293 @@ package core
 
 import (
 	"bufio"
-	"bytes"
-	"encoding/base32"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"iter"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+const backupSuffix = ".jsonl"
+
+var ErrCommitUncertain = errors.New("occ: commit durability uncertain")
+
+type BackupFileHandler struct {
+	txnId string
+}
+
+type BackupEntry struct {
+	Exist   bool
+	Content []byte
+	Target  string
+}
+
+type backupEntryRecord struct {
+	TargetBytes []byte
+	Exist       bool
+	Content     []byte
+}
+
+func NewBackupFileHandler(txnId string) *BackupFileHandler {
+	return &BackupFileHandler{
+		txnId: txnId,
+	}
+}
+
+func (bfh *BackupFileHandler) path() string {
+	return filepath.Join(".occ", bfh.txnId+backupSuffix)
+}
+
+// SaveBackup appends one record. Call Sync before changing its target.
+// A handler is used by one transaction at a time.
+func (bfh *BackupFileHandler) SaveBackup(entry BackupEntry) error {
+	if err := os.MkdirAll(".occ", 0755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(bfh.path(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(file).Encode(backupEntryRecord{
+		TargetBytes: []byte(entry.Target),
+		Exist:       entry.Exist,
+		Content:     entry.Content,
+	})
+	return errors.Join(err, file.Close())
+}
+
+func syncBackupPath(path string, flag int) error {
+	file, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		return err
+	}
+	err = file.Sync()
+	return errors.Join(err, file.Close())
+}
+
+func syncBackupDir(path string) error {
+	// Windows FlushFileBuffers requires write access, which ordinary
+	// directory handles do not support.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return syncBackupPath(path, os.O_RDONLY)
+}
+
+func (bfh *BackupFileHandler) Sync() error {
+	if err := syncBackupPath(bfh.path(), os.O_RDWR); err != nil {
+		return fmt.Errorf("sync %q: %w", bfh.path(), err)
+	}
+	// Persist both file contents and the directory entries that locate them.
+	for _, path := range []string{".occ", "."} {
+		if err := syncBackupDir(path); err != nil {
+			return fmt.Errorf("sync %q: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func (bfh *BackupFileHandler) RemoveBackups() error {
+	if err := os.Remove(bfh.path()); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if err := syncBackupDir(".occ"); err != nil {
+		return fmt.Errorf("%w: sync backup deletion: %w", ErrCommitUncertain, err)
+	}
+	return nil
+}
+
+func (bfh *BackupFileHandler) LoadBackups() iter.Seq2[BackupEntry, error] {
+	return func(yield func(BackupEntry, error) bool) {
+		file, err := os.Open(bfh.path())
+		if os.IsNotExist(err) {
+			return
+		}
+		if err != nil {
+			yield(BackupEntry{}, err)
+			return
+		}
+		defer file.Close()
+		reader := bufio.NewReader(file)
+		for {
+			line, err := reader.ReadBytes('\n')
+			// An unfinished last record was never followed by a successful Sync.
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if err != nil {
+				yield(BackupEntry{}, err)
+				return
+			}
+			entry, err := decodeBackupEntry(line)
+			if err != nil {
+				yield(BackupEntry{}, fmt.Errorf("decode backup entry: %w", err))
+				return
+			}
+			if !yield(entry, nil) {
+				return
+			}
+		}
+	}
+}
+
+func decodeBackupEntry(line []byte) (BackupEntry, error) {
+	var record struct {
+		TargetBytes json.RawMessage
+		Target      *string // Plain-text key in earlier JSONL files.
+		Exist       *bool
+		Content     json.RawMessage
+	}
+	if err := json.Unmarshal(line, &record); err != nil {
+		return BackupEntry{}, err
+	}
+	if record.Exist == nil || record.Content == nil {
+		return BackupEntry{}, errors.New("backup record requires Exist and Content")
+	}
+	entry := BackupEntry{Exist: *record.Exist}
+	if record.TargetBytes != nil {
+		if record.TargetBytes[0] != '"' {
+			return BackupEntry{}, errors.New("TargetBytes must be a base64 string")
+		}
+		var target []byte
+		if err := json.Unmarshal(record.TargetBytes, &target); err != nil {
+			return BackupEntry{}, fmt.Errorf("invalid TargetBytes: %w", err)
+		}
+		entry.Target = string(target)
+	} else if record.Target != nil {
+		entry.Target = *record.Target
+	} else {
+		return BackupEntry{}, errors.New("backup record requires a target")
+	}
+	if err := json.Unmarshal(record.Content, &entry.Content); err != nil {
+		return BackupEntry{}, fmt.Errorf("invalid Content: %w", err)
+	}
+	return entry, nil
+}
 
 // Commit writes the transaction and returns failures without rolling back.
 // The caller controls rollback and handles rollback failures.
 func Commit(txn Transaction, adpt TargetAdapter) error {
-	for target := range txn.GetWriteSet().All() {
+	bfh := NewBackupFileHandler(txn.GetID())
+
+	for target, newExists := range txn.GetWriteSet().All() {
 		// backup target
-		ori, err := adpt.Read(target) // TODO: handle new file create and remove
+		ori, oldExists, err := adpt.Read(target)
 		if err != nil {
 			return err
 		}
-		oriB, err := adpt.Serialize(ori)
+		if !oldExists && newExists { // CREATE
+			if err := bfh.SaveBackup(BackupEntry{Target: target, Exist: false}); err != nil {
+				return err
+			}
+		} else if oldExists { // UPDATE or DELETE
+			oriB, err := adpt.Serialize(ori)
+			if err != nil {
+				return err
+			}
+			if err := bfh.SaveBackup(BackupEntry{Target: target, Exist: true, Content: oriB}); err != nil {
+				return err
+			}
+		} else {
+			continue // Attemp to remove a not exist target
+		}
+
+		if err = bfh.Sync(); err != nil {
+			err = fmt.Errorf("sync transaction backup: %w", err) // TODO
+			return err
+		}
+
+		// make change
+		if newExists {
+			if err := adpt.Write(target, txn.GetData(target)); err != nil {
+				return err
+			}
+		} else {
+			if err := adpt.Delete(target); err != nil {
+				return err // if target not exist in source, skip it
+			}
+		}
+	}
+
+	// Removing the backup is the commit point.
+	return bfh.RemoveBackups()
+}
+
+// Withdraw restores targets from backup entries.
+func Withdraw(txnId string, adpt TargetAdapter) error {
+	bfh := NewBackupFileHandler(txnId)
+	// Validate pass
+	for _, err := range bfh.LoadBackups() {
 		if err != nil {
 			return err
 		}
-		if err := saveBackup(txn.GetID(), target, oriB); err != nil {
+	}
+	// Actual Restore Pass
+	for backEntry, err := range bfh.LoadBackups() {
+		if err != nil {
 			return err
 		}
-
-		// write log first, even target not been write -> idempotent recover by backup
-		if err := appendLog(txn.GetID(), "WRITE", target); err != nil {
-			return err
+		target := backEntry.Target
+		if !backEntry.Exist { // Restore DELETE
+			if err := adpt.Delete(target); err != nil {
+				return fmt.Errorf("failed to revert created target %q: %w", target, err)
+			}
+			continue
 		}
-
-		// write target
-		if err := adpt.Write(target, txn.GetWriteData(target)); err != nil {
-			return err
+		ori, err := adpt.UnSerialize(backEntry.Content) // Restore UPDATE & CREATE
+		if err != nil {
+			return fmt.Errorf("failed to unserialize backup for %q: %w", target, err)
+		}
+		if err := adpt.Write(target, ori); err != nil {
+			return fmt.Errorf("failed to revert target %q: %w", target, err)
 		}
 	}
-
-	// write COMMIT log
-	if err := appendLog(txn.GetID(), "COMMIT", ""); err != nil {
-		return err
-
-	}
-
-	// remove txn backup folder
-	go func() {
-		if err := cleanup(txn.GetID()); err != nil {
-			log.Printf("failed to clean txn backups %s: %v", txn.GetID(), err)
-		}
-	}()
-
-	return nil
+	return bfh.RemoveBackups()
 }
 
-// Withdraw restores uncommitted targets and reports whether a complete COMMIT was found.
-func Withdraw(txnId string, adpt TargetAdapter) (committed bool, err error) {
-	// load log files, determine target to revert
-	revertTargets, committed, err := loadTargetsToRevert(txnId)
-	if err != nil {
-		return false, err
-	}
-
-	if committed {
-		log.Printf(
-			"txn %s commited, but maybe fail to remove log", txnId,
-		)
-	} else {
-		for target := range revertTargets {
-			// Load backup
-			orib, err := loadBackup(txnId, target)
-			if err != nil {
-				return committed, fmt.Errorf(
-					"failed to load backup for %q: %w",
-					target, err,
-				)
-			}
-
-			ori, err := adpt.UnSerialize(orib)
-			if err != nil {
-				return committed, fmt.Errorf(
-					"failed to unserialize backup for %q: %w",
-					target, err,
-				)
-			}
-
-			// revert target
-			if err := adpt.Write(target, ori); err != nil {
-				return committed, fmt.Errorf(
-					"failed to revert target %q: %w",
-					target, err,
-				)
-			}
-			if err := appendLog(txnId, "REVERT", target); err != nil {
-				return committed, err
-			}
-			if err := discardBackup(txnId, target); err != nil {
-				return committed, err
-			}
-		}
-	}
-
-	// remove txn data
-	if err := cleanup(txnId); err != nil {
-		log.Printf("failed to remove txn data %s: %v", txnId, err)
-		return committed, err // keep remaining state for another recovery
-	}
-
-	return committed, nil
-}
-
+// TargetAdapter reads and changes targets. Read reports a missing target as
+// (nil, false, nil). Write creates or replaces a target. Delete succeeds
+// even if the target is already absent. Both operations must be idempotent
+// because recovery may replay them after an interrupted rollback.
+// For power-loss recovery, successful Write and Delete calls must persist
+// their changes, including any directory entries they create or remove.
 type TargetAdapter interface {
-	Read(string) (any, error)
+	Read(string) (any, bool, error)
 	Write(string, any) error
+	Delete(string) error
 	Serialize(any) ([]byte, error)
 	UnSerialize([]byte) (any, error)
 }
 
-// Read unfinished txn in txn logs and carry on undone txn rollback works
-// Return txnID with success "COMMIT" log
-func Recovery(adpt TargetAdapter) ([]string, error) {
+// Recovery restores transactions whose backup files are still present.
+func Recovery(adpt TargetAdapter) error {
 	entries, err := os.ReadDir(".occ")
-	if os.IsNotExist(err) {
-		return nil, nil
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var successTxnIds []string
 	var errs []error
 	for _, entry := range entries {
 		if entry.Name() == ".occ.lock" {
 			continue
 		}
-		txnId := entry.Name()
-		if !entry.IsDir() {
-			errs = append(errs, fmt.Errorf("invalid transaction directory %q", entry.Name()))
+		txnId, ok := strings.CutSuffix(entry.Name(), backupSuffix)
+		if !ok || txnId == "" || !entry.Type().IsRegular() {
+			errs = append(errs, fmt.Errorf("unsupported entry in .occ: %q", entry.Name()))
 			continue
 		}
-		committed, err := Withdraw(txnId, adpt)
-		if committed {
-			successTxnIds = append(successTxnIds, txnId)
-		}
-		if err != nil {
+		if err := Withdraw(txnId, adpt); err != nil {
 			errs = append(errs, fmt.Errorf("recover transaction %s: %w", txnId, err))
 		}
 	}
-	return successTxnIds, errors.Join(errs...)
-}
-
-func transactionDir(txnId string) string { return filepath.Join(".occ", txnId) }
-func journalPath(txnId string) string    { return filepath.Join(transactionDir(txnId), "journal") }
-func backupPath(txnId, target string) string {
-	return filepath.Join(transactionDir(txnId), "backup", encodeTarget(target))
-}
-
-func discardBackup(txnId, target string) error {
-	if err := os.Remove(backupPath(txnId, target)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
-}
-
-var pathEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
-
-func encodeTarget(target string) string {
-	return "x_" + pathEncoding.EncodeToString([]byte(target))
-}
-
-func decodeTarget(encoded string) (string, error) {
-	if !strings.HasPrefix(encoded, "x_") {
-		return "", fmt.Errorf("invalid encoded target: %q", encoded)
-	}
-
-	data, err := pathEncoding.DecodeString(encoded[2:])
-	return string(data), err
-}
-
-func saveBackup(txnId, target string, data []byte) error {
-	path := backupPath(txnId, target)
-
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-
-	file, err := os.OpenFile(
-		path,
-		os.O_CREATE|os.O_EXCL|os.O_WRONLY,
-		0644,
-	)
-	if err != nil {
-		return err
-	}
-
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		return err
-	}
-
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-
-	return file.Close()
-}
-
-func loadBackup(txnId, target string) ([]byte, error) {
-	path := backupPath(txnId, target)
-	return os.ReadFile(path)
-}
-
-func loadTargetsToRevert(txnId string) (map[string]bool, bool, error) {
-	path := journalPath(txnId)
-	revertTargets := make(map[string]bool)
-
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return revertTargets, false, nil
-		}
-		return nil, false, err
-	}
-	defer file.Close()
-
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nil, false, err
-	}
-	// Parse only newline-terminated records. Validate them before changing disk.
-	end := bytes.LastIndexByte(data, '\n') + 1
-	committed := false
-	reader := bufio.NewScanner(bytes.NewReader(data[:end]))
-	reader.Buffer(make([]byte, 4096), len(data)+1)
-	for reader.Scan() {
-		line := reader.Text()
-		line = strings.TrimSuffix(line, "\n")
-		line = strings.TrimSuffix(line, "\r")
-
-		if committed {
-			return nil, false, fmt.Errorf(
-				"unexpected log after COMMIT: %q", line,
-			)
-		}
-
-		if strings.TrimSpace(line) == "COMMIT" {
-			committed = true
-			continue
-		}
-
-		action, targetR, ok := strings.Cut(line, " ")
-		if !ok || targetR == "" {
-			return nil, false, fmt.Errorf(
-				"invalid log entry: %q", line,
-			)
-		}
-		target, err := decodeTarget(targetR)
-		if err != nil {
-			return nil, false, fmt.Errorf(
-				"invalid log entry: %q", line,
-			)
-		}
-		switch action {
-		case "WRITE":
-			revertTargets[target] = true
-		case "REVERT":
-			delete(revertTargets, target)
-		default:
-			return nil, false, fmt.Errorf(
-				"unknown log action: %q", action,
-			)
-		}
-	}
-
-	if err := reader.Err(); err != nil {
-		return nil, false, err
-	}
-	if end < len(data) {
-		if err := truncateLogTail(file, int64(end)); err != nil {
-			return nil, false, err
-		}
-	}
-
-	return revertTargets, committed, nil
-}
-
-// Recovery requires exclusive access to this transaction's log. Sync the
-// truncation before restoring data or appending further recovery records.
-func truncateLogTail(file *os.File, size int64) error {
-	if err := file.Truncate(size); err != nil {
-		return fmt.Errorf("truncate incomplete transaction log: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		return fmt.Errorf("sync truncated transaction log: %w", err)
-	}
-	return nil
-}
-
-func appendLog(txnId, action, target string) error {
-	if err := os.MkdirAll(transactionDir(txnId), 0755); err != nil {
-		return err
-	}
-
-	path := journalPath(txnId)
-
-	file, err := os.OpenFile(
-		path,
-		os.O_CREATE|os.O_APPEND|os.O_WRONLY,
-		0644,
-	)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	line := action + "\n"
-	if action != "COMMIT" {
-		line = action + " " + encodeTarget(target) + "\n"
-	}
-	if _, err := file.WriteString(line); err != nil {
-		return err
-	}
-
-	return file.Sync()
-}
-
-// Retain the journal until backups are removed
-func cleanup(txnId string) error {
-	if err := os.RemoveAll(filepath.Join(transactionDir(txnId), "backup")); err != nil {
-		return err
-	}
-	if err := os.Remove(journalPath(txnId)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.Remove(transactionDir(txnId)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return errors.Join(errs...)
 }
