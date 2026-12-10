@@ -123,6 +123,25 @@ manager, err := occ.NewManager(adapter, occ.Config{
 Provide all numeric fields when overriding. `MaxRetries: 0` goes straight to the
 exclusive attempt after the first conflict. Delays require `0 < BaseDelay <= MaxDelay`.
 
+## Create and delete demo
+
+The [matrix lifecycle demo](https://github.com/mbb200291/go-occ-z-usecase/tree/main/matrix-lifecycle)
+drops points onto a matrix. Each hit advances a cell through
+`absent → 1 → 0 → absent`. It shuffles exactly three hits per cell, runs
+them in parallel, and checks the matrix against the expected state after
+each round. With OCC, conflicting attempts retry and the final matrix is empty.
+
+From `.worktrees/go-occ-z-usecase/matrix-lifecycle`, compare the same workload:
+
+```sh
+go run . -n 2 -workers 12
+go run . -n 2 -workers 12 -no-occ
+```
+
+The direct mode can lose hits when concurrent requests read the same state.
+Its result can vary with scheduling. The demo uses the local OCC checkout
+with create and delete support.
+
 ## Notes
 
 - Commands may run more than once. Use Context for transaction data, propagate read
