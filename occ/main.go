@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -26,6 +27,11 @@ var ErrCommitUncertain = core.ErrCommitUncertain
 var ErrExecute = core.ErrExecute
 var ErrRead = core.ErrRead
 var ErrRollback = core.ErrRollback
+
+// ErrRecoveryRequired reports that the manager needs startup recovery before
+// it can accept more transactions.
+var ErrRecoveryRequired = errors.New("occ: restart required for recovery")
+
 var ErrIniManager = errors.New("occ: create occ manager failed")
 var ErrIniTxn = errors.New("occ: init transaction failed")
 
@@ -35,12 +41,13 @@ type Manager interface {
 }
 
 type occManager struct {
-	runMu        sync.RWMutex
-	lock         *flock.Flock
-	retryOptions RetryOptions
-	prevTxn      core.TransactionContainer
-	ongoingTxn   core.TransactionContainer
-	adpt         core.TargetAdapter
+	recoveryRequired atomic.Bool
+	runMu            sync.RWMutex
+	lock             *flock.Flock
+	retryOptions     RetryOptions
+	prevTxn          core.TransactionContainer
+	ongoingTxn       core.TransactionContainer
+	adpt             core.TargetAdapter
 }
 
 // NewManager requires a non-nil adapter
@@ -105,6 +112,18 @@ func (mgr *occManager) run(cmds []Command) ([]any, error) {
 }
 
 func (mgr *occManager) runOnce(cmds []Command) ([]any, error) {
+	if mgr.recoveryRequired.Load() {
+		return nil, ErrRecoveryRequired
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			if err, ok := value.(error); ok &&
+				(errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrRollback)) {
+				mgr.recoveryRequired.Store(true)
+			}
+			panic(value)
+		}
+	}()
 	ctx := imp.NewOccContext(mgr.adpt)
 	txn, err := imp.NewOccTransaction(cmds, ctx)
 	var outcomes []any

@@ -130,8 +130,9 @@ exclusive attempt after the first conflict. Delays require `0 < BaseDelay <= Max
   dependency sets, or call the same manager recursively from a command.
 - Startup restores pending transactions from `.occ/<txnID>.jsonl`. Keep
   `.occ` in the same working directory and tied to the same storage.
-- If commit cannot sync backup removal, it panics with `ErrCommitUncertain`
-  in the error chain. Stop processing transactions and restart for recovery.
+- A panic with `ErrCommitUncertain` or `ErrRollback` marks the manager as
+  needing recovery. Later transaction attempts return `ErrRecoveryRequired`.
+  Transactions already in progress may finish. Restart for startup recovery.
 - One manager owns each `.occ` directory until process exit; another gets
   `ErrDirectoryInUse`. Separate directories have separate locks, so prevent other
   managers or applications from independently modifying the same data.

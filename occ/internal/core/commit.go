@@ -229,7 +229,7 @@ func Withdraw(txnId string, adpt TargetAdapter) error {
 			}
 			continue
 		}
-		ori, err := adpt.UnSerialize(backEntry.Content) // Restore UPDATE & CREAET
+		ori, err := adpt.UnSerialize(backEntry.Content) // Restore UPDATE & CREATE
 		if err != nil {
 			return fmt.Errorf("failed to unserialize backup for %q: %w", target, err)
 		}
