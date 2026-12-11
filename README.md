@@ -1,5 +1,9 @@
 [![Unit tests](https://github.com/mbb200291/go-occ-z/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/mbb200291/go-occ-z/actions/workflows/test.yml)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go Reference](https://pkg.go.dev/badge/github.com/mbb200291/go-occ-z/occ.svg)](https://pkg.go.dev/github.com/mbb200291/go-occ-z/occ)
+[![Release](https://img.shields.io/github/v/release/mbb200291/go-occ-z)](https://github.com/mbb200291/go-occ-z/releases)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![Coverage snapshot 90.5%](https://img.shields.io/badge/Coverage%20snapshot-90.5%25-brightgreen)](.github/workflows/test.yml)
 
 # go-occ-z
 
@@ -87,14 +91,17 @@ func runExample(adapter occ.TargetAdapter) (any, error) {
 
 ### Context
 
-- `ReadData(key)` returns `(value, exists, error)`. OCC tracks reads of missing keys too.
-- `SetData(key, value)` stages a creation or an update.
+- `ReadData(key)` returns `(value, exists, error)`. Propagate any read error before
+  checking `exists`. OCC tracks reads of missing keys too.
+- `SetData(key, value)` creates or replaces the value at commit. To update only
+  an existing key, call `ReadData` in the same transaction and call `SetData` only if `exists` is true.
 - `DeleteData(key)` stages a deletion. Deleting a missing key succeeds.
 
 Commands in the same transaction see each other's staged changes. Use Context
 only during `Execute`. A conflict can cause OCC to rerun a command with a fresh
-Context, so avoid external side effects in `Execute`. `Run` returns the successful
-outcomes in command order.
+Context, so avoid external side effects in `Execute`. `Run` returns successful
+outcomes in command order. If `Execute` returns an error, the attempt ends before
+conflict validation. An error such as “already exists” can reflect an uncommitted write.
 
 ### Storage adapter
 
@@ -108,9 +115,15 @@ type TargetAdapter interface {
 }
 ```
 
-- `Read` returns `(nil, false, nil)` for a missing key. For a mutable value,
-  it returns an independent copy.
-- Methods can run concurrently. Use a consistent key for each target and preserve unrelated targets.
+- `Read` must see completed writes and deletions. Return `(nil, false, nil)` only
+  when the key is absent. Return an error if the read fails. A false report of
+  absence during backup can cause rollback to delete an existing value.
+  Return an independent copy of mutable values.
+- OCC compares key strings. Use one key per target across all commands
+  (for example, normalize `a` and `./a` before calling Context methods).
+  Adapter writes and deletes can run concurrently and must preserve unrelated targets.
+- If a decision depends on which items belong to a collection, read a shared
+  index key. Update that key in every transaction that adds or removes a member.
 - `Write` creates or replaces a value. `Delete` succeeds if it is already absent.
   Both must be safe to repeat because recovery can replay an interrupted rollback.
 - Keep the serialization format readable across restarts. For power-loss recovery,
