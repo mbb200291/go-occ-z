@@ -1,0 +1,46 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/mbb200291/go-occ-z/occ/internal/core
+cpu: Apple M4
+BenchmarkCommitBackup/memory/targets=1/direct-10         	     100	        97.50 ns/op
+BenchmarkCommitBackup/memory/targets=1/direct-10         	     100	        88.33 ns/op
+BenchmarkCommitBackup/memory/targets=1/direct-10         	     100	        97.50 ns/op
+BenchmarkCommitBackup/memory/targets=1/direct-10         	     100	        85.42 ns/op
+BenchmarkCommitBackup/memory/targets=1/direct-10         	     100	        85.41 ns/op
+BenchmarkCommitBackup/memory/targets=1/jsonl-10          	     100	   9276801 ns/op
+BenchmarkCommitBackup/memory/targets=1/jsonl-10          	     100	   8732022 ns/op
+BenchmarkCommitBackup/memory/targets=1/jsonl-10          	     100	   9021306 ns/op
+BenchmarkCommitBackup/memory/targets=1/jsonl-10          	     100	   9436395 ns/op
+BenchmarkCommitBackup/memory/targets=1/jsonl-10          	     100	   9329795 ns/op
+BenchmarkCommitBackup/memory/targets=8/direct-10         	     100	       304.2 ns/op
+BenchmarkCommitBackup/memory/targets=8/direct-10         	     100	       313.8 ns/op
+BenchmarkCommitBackup/memory/targets=8/direct-10         	     100	       269.6 ns/op
+BenchmarkCommitBackup/memory/targets=8/direct-10         	     100	       287.1 ns/op
+BenchmarkCommitBackup/memory/targets=8/direct-10         	     100	       823.8 ns/op
+BenchmarkCommitBackup/memory/targets=8/jsonl-10          	     100	  33051351 ns/op
+BenchmarkCommitBackup/memory/targets=8/jsonl-10          	     100	  33805112 ns/op
+BenchmarkCommitBackup/memory/targets=8/jsonl-10          	     100	  33878398 ns/op
+BenchmarkCommitBackup/memory/targets=8/jsonl-10          	     100	  34545332 ns/op
+BenchmarkCommitBackup/memory/targets=8/jsonl-10          	     100	  33609735 ns/op
+BenchmarkCommitBackup/file/targets=1/direct-10           	     100	   3507590 ns/op
+BenchmarkCommitBackup/file/targets=1/direct-10           	     100	   3548054 ns/op
+BenchmarkCommitBackup/file/targets=1/direct-10           	     100	   3597354 ns/op
+BenchmarkCommitBackup/file/targets=1/direct-10           	     100	   3676658 ns/op
+BenchmarkCommitBackup/file/targets=1/direct-10           	     100	   3859185 ns/op
+BenchmarkCommitBackup/file/targets=1/jsonl-10            	     100	  12970112 ns/op
+BenchmarkCommitBackup/file/targets=1/jsonl-10            	     100	  13087745 ns/op
+BenchmarkCommitBackup/file/targets=1/jsonl-10            	     100	  13057190 ns/op
+BenchmarkCommitBackup/file/targets=1/jsonl-10            	     100	  12745872 ns/op
+BenchmarkCommitBackup/file/targets=1/jsonl-10            	     100	  11769333 ns/op
+BenchmarkCommitBackup/file/targets=8/direct-10           	     100	  30846950 ns/op
+BenchmarkCommitBackup/file/targets=8/direct-10           	     100	  32371681 ns/op
+BenchmarkCommitBackup/file/targets=8/direct-10           	     100	  30582671 ns/op
+BenchmarkCommitBackup/file/targets=8/direct-10           	     100	  31148066 ns/op
+BenchmarkCommitBackup/file/targets=8/direct-10           	     100	  29233068 ns/op
+BenchmarkCommitBackup/file/targets=8/jsonl-10            	     100	  69157255 ns/op
+BenchmarkCommitBackup/file/targets=8/jsonl-10            	     100	  70289227 ns/op
+BenchmarkCommitBackup/file/targets=8/jsonl-10            	     100	  71702512 ns/op
+BenchmarkCommitBackup/file/targets=8/jsonl-10            	     100	  81317262 ns/op
+BenchmarkCommitBackup/file/targets=8/jsonl-10            	     100	  71630613 ns/op
+PASS
+ok  	github.com/mbb200291/go-occ-z/occ/internal/core	82.288s
