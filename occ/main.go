@@ -37,6 +37,9 @@ var ErrCommit = core.ErrCommit
 // Stop processing transactions and recover on restart.
 var ErrCommitUncertain = core.ErrCommitUncertain
 
+// StoragePanicError preserves the original panic value and the storage phase.
+type StoragePanicError = core.StoragePanicError
+
 // ErrExecute wraps a command error; the transaction is not committed.
 var ErrExecute = core.ErrExecute
 
@@ -145,8 +148,9 @@ func (mgr *occManager) runOnce(cmds []Command) ([]any, error) {
 	}
 	defer func() {
 		if value := recover(); value != nil {
+			var storagePanic *StoragePanicError
 			if err, ok := value.(error); ok &&
-				(errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrRollback)) {
+				(errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrRollback) || errors.As(err, &storagePanic)) {
 				mgr.recoveryRequired.Store(true)
 			}
 			panic(value)

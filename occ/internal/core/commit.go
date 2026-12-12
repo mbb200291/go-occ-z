@@ -17,6 +17,26 @@ const backupSuffix = ".jsonl"
 
 var ErrCommitUncertain = errors.New("occ: commit durability uncertain")
 
+type StoragePanicError struct {
+	Phase string
+	Value any
+}
+
+func (e *StoragePanicError) Error() string {
+	return fmt.Sprintf("occ: panic during %s: %v", e.Phase, e.Value)
+}
+
+func (e *StoragePanicError) Unwrap() error {
+	err, _ := e.Value.(error)
+	return err
+}
+
+func wrapStoragePanic(phase string) {
+	if value := recover(); value != nil {
+		panic(&StoragePanicError{Phase: phase, Value: value})
+	}
+}
+
 type BackupFileHandler struct {
 	txnId string
 }
@@ -176,6 +196,7 @@ func decodeBackupEntry(line []byte) (BackupEntry, error) {
 // Commit writes the transaction and returns failures without rolling back.
 // The caller controls rollback and handles rollback failures.
 func Commit(txn Transaction, adpt TargetAdapter) error {
+	defer wrapStoragePanic("commit")
 	bfh := NewBackupFileHandler(txn.GetID())
 
 	for target, newExists := range txn.GetWriteSet().All() {
@@ -221,8 +242,25 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 	return bfh.RemoveBackups()
 }
 
+// commitWithRollback restores the backup on a recoverable commit failure.
+func commitWithRollback(txn Transaction, adpt TargetAdapter) error {
+	err := Commit(txn, adpt)
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("%w : %w", ErrCommit, err)
+	if errors.Is(err, ErrCommitUncertain) {
+		panic(err)
+	}
+	if rollbackErr := Withdraw(txn.GetID(), adpt); rollbackErr != nil {
+		panic(errors.Join(ErrCommit, fmt.Errorf("%w: %w", ErrRollback, rollbackErr), err))
+	}
+	return err
+}
+
 // Withdraw restores targets from backup entries.
 func Withdraw(txnId string, adpt TargetAdapter) error {
+	defer wrapStoragePanic("rollback")
 	bfh := NewBackupFileHandler(txnId)
 	// Validate pass
 	for _, err := range bfh.LoadBackups() {

@@ -142,7 +142,8 @@ working directory, `.occ`, storage, and adapter together. See the
 
 If a commit fails but rollback succeeds, `Run` returns `ErrCommit`. A panic
 with `ErrRollback` or `ErrCommitUncertain` calls for a restart with the same
-storage and working directory. The manager rejects later attempts with
+storage and working directory. If an adapter panics during commit or rollback, the manager raises a
+`*occ.StoragePanicError` with the phase and original panic value and requires a restart. The manager rejects later attempts with
 `ErrRecoveryRequired`. External readers can see intermediate writes.
 On Windows, OCC skips directory sync, so power-loss durability is unavailable.
 

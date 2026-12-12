@@ -87,19 +87,7 @@ func Process(txn Transaction, ctx Context, adpt TargetAdapter, cmds []Command, p
 
 	// write phase -- finalize changes to production zone
 	if txn.GetWriteSet().Size() > 0 {
-		err = Commit(txn, adpt)
-
-		if err != nil {
-			err = fmt.Errorf("%w : %w", ErrCommit, err)
-			if errors.Is(err, ErrCommitUncertain) {
-				panic(err) // The backup has been unlinked. Stop and recover on restart.
-			}
-			wErr := Withdraw(txn.GetID(), adpt)
-			if wErr != nil {
-				// encounter rollback fail, throw panic.
-				// System should recovery by run tidyup
-				panic(errors.Join(ErrCommit, fmt.Errorf("%w: %w", ErrRollback, wErr), err))
-			}
+		if err := commitWithRollback(txn, adpt); err != nil {
 			// the dirty interval includes rollback
 			txn.SetWriteTime(NextTimestamp())
 			return nil, err
