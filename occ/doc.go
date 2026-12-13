@@ -14,8 +14,13 @@
 // Transactions can create, update, or delete targets. A successful read of an
 // absent target is tracked. Reads outside the manager may see intermediate writes.
 //
-// Commit failures trigger rollback. Failed rollback or uncertain commit state
-// panics and marks the manager as needing recovery. Restart with the same
-// adapter and storage to recover pending JSONL backups. Adapter writes and
-// deletes must be idempotent so startup can replay an interrupted rollback.
+// If backup preparation fails, the manager discards the partial backup before
+// any target changes. If a write, delete, or final backup removal returns an
+// error, the manager attempts rollback. If removal succeeds but directory sync
+// fails, the commit outcome is uncertain.
+//
+// Failed backup cleanup, failed rollback, an uncertain commit, or an adapter
+// panic during commit or rollback causes a panic and stops new attempts.
+// Restart with the same working directory, adapter, and storage to recover
+// pending backups. Adapter writes and deletes must be safe to replay.
 package occ

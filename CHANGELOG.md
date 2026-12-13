@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 - `Context.ReadData(key)` replaces `GetData` and returns `(value, exists, error)`.
   Reads of missing keys participate in conflict validation. `SetData` returns an
@@ -15,3 +15,10 @@
   with the phase and original panic value. After a storage panic, a failed
   rollback, or an uncertain commit, the manager rejects new attempts with
   `ErrRecoveryRequired`. Restart with the same storage and working directory.
+
+### Upgrading from v0.1.0
+
+Stop accepting transactions and let active transactions finish. Restart v0.1.0
+with the same working directory and storage to run recovery. Once recovery
+succeeds, confirm that no `.occ/<txnID>/journal` files remain, then stop the
+old process and start v0.2.0.
