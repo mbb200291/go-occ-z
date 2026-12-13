@@ -90,7 +90,7 @@ func syncBackupPath(path string, flag int) error {
 	return errors.Join(err, file.Close())
 }
 
-func syncBackupDir(path string) error {
+func SyncDir(path string) error {
 	// Windows FlushFileBuffers requires write access, which ordinary
 	// directory handles do not support.
 	if runtime.GOOS == "windows" {
@@ -103,11 +103,8 @@ func (bfh *BackupFileHandler) Sync() error {
 	if err := syncBackupPath(bfh.path(), os.O_RDWR); err != nil {
 		return fmt.Errorf("sync %q: %w", bfh.path(), err)
 	}
-	// Persist both file contents and the directory entries that locate them.
-	for _, path := range []string{".occ", "."} {
-		if err := syncBackupDir(path); err != nil {
-			return fmt.Errorf("sync %q: %w", path, err)
-		}
+	if err := SyncDir(".occ"); err != nil {
+		return fmt.Errorf("sync .occ: %w", err)
 	}
 	return nil
 }
@@ -119,7 +116,7 @@ func (bfh *BackupFileHandler) RemoveBackups() error {
 		}
 		return err
 	}
-	if err := syncBackupDir(".occ"); err != nil {
+	if err := SyncDir(".occ"); err != nil {
 		return fmt.Errorf("%w: sync backup deletion: %w", ErrCommitUncertain, err)
 	}
 	return nil

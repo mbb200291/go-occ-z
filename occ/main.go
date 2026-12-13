@@ -98,6 +98,10 @@ func NewManager(adpt TargetAdapter, configs ...Config) (*occManager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIniManager, err)
 	}
+	// Persist the .occ entry in the working directory before recovery starts.
+	if err := core.SyncDir("."); err != nil {
+		return nil, errors.Join(fmt.Errorf("%w: sync working directory: %w", ErrIniManager, err), lock.Close())
+	}
 	manager := occManager{
 		lock:         lock,
 		retryOptions: options,
