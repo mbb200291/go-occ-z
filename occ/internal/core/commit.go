@@ -190,52 +190,70 @@ func decodeBackupEntry(line []byte) (BackupEntry, error) {
 	return entry, nil
 }
 
-// Commit writes the transaction and returns failures without rolling back.
-// The caller controls rollback and handles rollback failures.
+type targetChange struct {
+	target string
+	exists bool
+}
+
+func (bfh *BackupFileHandler) prepareChanges(txn Transaction, adpt TargetAdapter) ([]targetChange, error) {
+	var changes []targetChange
+	for target, newExists := range txn.GetWriteSet().All() {
+		original, oldExists, err := adpt.Read(target)
+		if err != nil {
+			return nil, err
+		}
+		if !oldExists && !newExists {
+			continue
+		}
+
+		entry := BackupEntry{Target: target}
+		if !oldExists { // CREATE
+			entry.Exist = false
+		} else { // UPDATE or DELETE
+			entry.Exist = true
+			entry.Content, err = adpt.Serialize(original)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := bfh.SaveBackup(entry); err != nil {
+			return nil, err
+		}
+		changes = append(changes, targetChange{target, newExists})
+	}
+	if len(changes) > 0 {
+		if err := bfh.Sync(); err != nil {
+			return nil, fmt.Errorf("sync transaction backup: %w", err)
+		}
+	}
+	return changes, nil
+}
+
+// Commit persists all backups before applying the first change.
 func Commit(txn Transaction, adpt TargetAdapter) error {
 	defer wrapStoragePanic("commit")
 	bfh := NewBackupFileHandler(txn.GetID())
-
-	for target, newExists := range txn.GetWriteSet().All() {
-		// backup target
-		ori, oldExists, err := adpt.Read(target)
+	changes, err := bfh.prepareChanges(txn, adpt)
+	if err != nil {
+		// No target has changed. Discard the partial backup before accepting more work.
+		if cleanupErr := bfh.RemoveBackups(); cleanupErr != nil {
+			panic(errors.Join(ErrCommit, err, fmt.Errorf("%w: discard incomplete backup: %w", ErrRollback, cleanupErr)))
+		}
+		return err
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	for _, change := range changes {
+		if change.exists {
+			err = adpt.Write(change.target, txn.GetData(change.target))
+		} else {
+			err = adpt.Delete(change.target)
+		}
 		if err != nil {
 			return err
 		}
-		if !oldExists && newExists { // CREATE
-			if err := bfh.SaveBackup(BackupEntry{Target: target, Exist: false}); err != nil {
-				return err
-			}
-		} else if oldExists { // UPDATE or DELETE
-			oriB, err := adpt.Serialize(ori)
-			if err != nil {
-				return err
-			}
-			if err := bfh.SaveBackup(BackupEntry{Target: target, Exist: true, Content: oriB}); err != nil {
-				return err
-			}
-		} else {
-			continue // Attemp to remove a not exist target
-		}
-
-		if err = bfh.Sync(); err != nil {
-			err = fmt.Errorf("sync transaction backup: %w", err) // TODO
-			return err
-		}
-
-		// make change
-		if newExists {
-			if err := adpt.Write(target, txn.GetData(target)); err != nil {
-				return err
-			}
-		} else {
-			if err := adpt.Delete(target); err != nil {
-				return err // if target not exist in source, skip it
-			}
-		}
 	}
-
-	// Removing the backup is the commit point.
 	return bfh.RemoveBackups()
 }
 

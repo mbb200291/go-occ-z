@@ -102,16 +102,17 @@ flowchart TD
 
     validate -->|Pass| writes{Write set empty?}
     writes -->|Yes| success[Set WriteTime and return outcomes]
-    writes -->|No| backup[For each changed target: save and sync original state]
+    writes -->|No| backup[Save all original states and sync the backup once]
     backup --> write[Adapter.Write or Adapter.Delete]
-    write -->|Next target| backup
     write -->|All targets changed| unlink[Remove backup]
     unlink -->|Success| sync[Sync backup directory]
     sync -->|Success| success
     sync -->|Error| uncertain[Panic with ErrCommitUncertain]
 
-    backup -->|Error| rollback[Withdraw: validate and replay backup]
-    write -->|Error| rollback
+    backup -->|Error| discard[Discard incomplete backup]
+    discard -->|Success| failed
+    discard -->|Error| panicnode
+    write -->|Error| rollback[Withdraw: validate and replay backup]
     unlink -->|Error| rollback
     rollback -->|Success| failed[Set WriteTime and return ErrCommit]
     rollback -->|Error| panicnode[Panic with ErrRollback]
@@ -132,8 +133,8 @@ outcomes are returned in command order.
 ### Backups and recovery
 
 Each transaction stores its original target states in `.occ/<txnID>.jsonl`.
-Before changing each target, Commit records whether it existed and backs up
-its value when present. Deleting an already absent target needs no backup.
+Commit records each target's original state, then syncs the complete backup
+before the first adapter write or delete. It skips deletions of absent targets.
 Commit removes the backup after the last change.
 
 `Withdraw` validates all complete JSONL records before restoring any target.

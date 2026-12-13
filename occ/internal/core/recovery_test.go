@@ -124,3 +124,41 @@ func TestRecoveryRejectsIncompleteRecordBeforeRestoring(t *testing.T) {
 		})
 	}
 }
+
+type batchProbe struct {
+	recoveryAdapter
+	failRead  error
+	mutations []string
+}
+
+func (a *batchProbe) Read(key string) (any, bool, error) {
+	if key == "failed" && a.failRead != nil {
+		return nil, false, a.failRead
+	}
+	return a.recoveryAdapter.Read(key)
+}
+
+func (a *batchProbe) Write(key string, value any) error {
+	a.mutations = append(a.mutations, key)
+	return a.recoveryAdapter.Write(key, value)
+}
+
+func (a *batchProbe) Delete(key string) error {
+	a.mutations = append(a.mutations, key)
+	return a.recoveryAdapter.Delete(key)
+}
+
+func TestBackupFailurePrecedesMutations(t *testing.T) {
+	t.Chdir(t.TempDir())
+	injected := errors.New("cannot back up last target")
+	a := &batchProbe{recoveryAdapter: recoveryAdapter{data: map[string]string{"updated": "old", "deleted": "old"}}, failRead: injected}
+	if err := commitWithRollback(recoveryTxn{}, a); !errors.Is(err, injected) {
+		t.Fatal(err)
+	}
+	if len(a.mutations) != 0 {
+		t.Fatalf("mutations during backup failure: %v", a.mutations)
+	}
+	if _, err := os.Stat(NewBackupFileHandler("interrupted").path()); !os.IsNotExist(err) {
+		t.Fatalf("partial backup remains: %v", err)
+	}
+}
