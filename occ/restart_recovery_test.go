@@ -59,7 +59,7 @@ func (a *restartFileAdapter) afterMutation() error {
 	if a.exitAfter > 0 {
 		a.exitAfter--
 		if a.exitAfter == 0 {
-			// Exit inside Commit, before backup removal and without deferred cleanup.
+			// Exit after the mutation reaches storage, without deferred cleanup.
 			os.Exit(interruptedExitCode)
 		}
 	}
@@ -77,12 +77,18 @@ func (*restartFileAdapter) UnSerialize(data []byte) (any, error) {
 func TestFileAdapterRecoveryAcrossProcesses(t *testing.T) {
 	if mode := os.Getenv("OCC_RESTART_TEST_MODE"); mode != "" {
 		adapter := &restartFileAdapter{}
-		if mode == "interrupted" {
+		switch mode {
+		case "interrupted":
 			adapter.exitAfter = 3
+		case "recovery":
+			adapter.exitAfter = 1
 		}
 		mgr, err := NewManager(adapter)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if mode == "recovery" {
+			t.Fatal("startup recovery returned before the injected exit")
 		}
 		_, err = mgr.Run([]Command{commandFunc(func(ctx Context) (any, error) {
 			if err := ctx.SetData("created", "new"); err != nil {
@@ -99,7 +105,7 @@ func TestFileAdapterRecoveryAcrossProcesses(t *testing.T) {
 		return
 	}
 
-	for _, mode := range []string{"interrupted", "committed"} {
+	for _, mode := range []string{"interrupted", "interrupted twice", "committed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			if err := os.Mkdir("targets", 0700); err != nil {
@@ -113,16 +119,26 @@ func TestFileAdapterRecoveryAcrossProcesses(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFileAdapterRecoveryAcrossProcesses$")
-			cmd.Env = append(os.Environ(), "OCC_RESTART_TEST_MODE="+mode)
-			out, err := cmd.CombinedOutput()
-			if mode == "interrupted" {
+			runChild := func(childMode string) {
+				t.Helper()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFileAdapterRecoveryAcrossProcesses$")
+				cmd.Env = append(os.Environ(), "OCC_RESTART_TEST_MODE="+childMode)
+				out, err := cmd.CombinedOutput()
+				if childMode == "committed" {
+					if err != nil {
+						t.Fatalf("commit subprocess: %v\n%s", err, out)
+					}
+					return
+				}
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != interruptedExitCode {
-					t.Fatalf("expected interrupted commit, got %v\n%s", err, out)
+					t.Fatalf("%s subprocess: %v\n%s", childMode, err, out)
 				}
-			} else if err != nil {
-				t.Fatalf("commit subprocess: %v\n%s", err, out)
+			}
+			if mode == "committed" {
+				runChild("committed")
+			} else {
+				runChild("interrupted")
 			}
 
 			assertTarget := func(key string, want any, exists bool) {
@@ -137,8 +153,27 @@ func TestFileAdapterRecoveryAcrossProcesses(t *testing.T) {
 			assertTarget("deleted", nil, false)
 
 			backups, err := filepath.Glob(".occ/*.jsonl")
-			if err != nil || (mode == "interrupted" && len(backups) != 1) || (mode == "committed" && len(backups) != 0) {
+			if err != nil || (mode != "committed" && len(backups) != 1) || (mode == "committed" && len(backups) != 0) {
 				t.Fatalf("unexpected backups before startup: %v, %v", backups, err)
+			}
+			if mode == "interrupted twice" {
+				runChild("recovery")
+				restored := 0
+				for key, original := range map[string]any{"created": nil, "updated": "old", "deleted": "old"} {
+					value, exists, err := adapter.Read(key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if value == original && exists == (original != nil) {
+						restored++
+					}
+				}
+				if restored != 1 {
+					t.Fatalf("first recovery restored %d targets, want 1", restored)
+				}
+				if _, err := os.Stat(backups[0]); err != nil {
+					t.Fatalf("backup after interrupted recovery: %v", err)
+				}
 			}
 			mgr, err := NewManager(adapter)
 			if err != nil {
@@ -149,7 +184,7 @@ func TestFileAdapterRecoveryAcrossProcesses(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			if mode == "interrupted" {
+			if mode != "committed" {
 				assertTarget("created", nil, false)
 				assertTarget("updated", "old", true)
 				assertTarget("deleted", "old", true)
