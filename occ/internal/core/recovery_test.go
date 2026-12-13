@@ -65,7 +65,7 @@ func TestRecoveryAfterPartialCommit(t *testing.T) {
 	writeErr := errors.New("write failed after mutating target")
 	data := maps.Clone(original)
 
-	if err := Commit(txn, recoveryAdapter{data: data, writeErr: writeErr}); !errors.Is(err, writeErr) {
+	if err := Commit(txn, recoveryAdapter{data: data, writeErr: writeErr}); !errors.Is(err, writeErr) || !errors.Is(err, errNeedsRollback) {
 		t.Fatalf("Commit error = %v, want %v", err, writeErr)
 	}
 	partial := map[string]string{"created": "new", "updated": "new", "failed": "new", "unrelated": "keep"}

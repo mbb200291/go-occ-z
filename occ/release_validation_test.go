@@ -187,11 +187,11 @@ func TestDirtyReadDoesNotEscapeRolledBackWrite(t *testing.T) {
 	}
 }
 
-func TestCommitUncertainAfterBackupRemoval(t *testing.T) {
+func requireDirectorySyncFault(t *testing.T) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows skips backup directory sync")
 	}
-	mgr, adapter := testManager(t)
 	// Unlink needs write and search permission. Opening the directory for
 	// sync also needs read permission. Probe before using this fault.
 	if err := os.Chmod(".occ", 0300); err != nil {
@@ -208,12 +208,16 @@ func TestCommitUncertainAfterBackupRemoval(t *testing.T) {
 	if !errors.Is(probeErr, os.ErrPermission) {
 		t.Fatal(probeErr)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := os.Chmod(".occ", 0700); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+}
 
+func TestCommitUncertainAfterBackupRemoval(t *testing.T) {
+	mgr, adapter := testManager(t)
+	requireDirectorySyncFault(t)
 	mgr.adpt = writeHookAdapter{memoryAdapter: adapter, write: func(key string, value any) error {
 		if err := adapter.Write(key, value); err != nil {
 			return err
@@ -301,5 +305,55 @@ func TestUpdateOnlyRetriesAfterConcurrentChange(t *testing.T) {
 				t.Fatalf("reads=%v outcomes=%v err=%v writes=%d", seen, r.outcomes, r.err, adapter.writes)
 			}
 		})
+	}
+}
+
+type failSecondBackup struct {
+	*memoryAdapter
+	reads   int
+	changes int
+	cause   error
+}
+
+func (a *failSecondBackup) Read(key string) (any, bool, error) {
+	a.reads++
+	if a.reads == 2 {
+		if err := os.Chmod(".occ", 0300); err != nil {
+			return nil, false, err
+		}
+		return nil, false, a.cause
+	}
+	return a.memoryAdapter.Read(key)
+}
+func (a *failSecondBackup) Write(key string, value any) error {
+	a.changes++
+	return a.memoryAdapter.Write(key, value)
+}
+func (a *failSecondBackup) Delete(key string) error {
+	a.changes++
+	return a.memoryAdapter.Delete(key)
+}
+
+func TestIncompleteBackupCleanupSyncFailure(t *testing.T) {
+	mgr, adapter := testManager(t)
+	requireDirectorySyncFault(t)
+	fault := &failSecondBackup{memoryAdapter: adapter, cause: errors.New("backup read failed")}
+	mgr.adpt = fault
+	cmd := commandFunc(func(c Context) (any, error) {
+		if err := c.SetData("x", 1); err != nil {
+			return nil, err
+		}
+		return nil, c.SetData("y", 2)
+	})
+	got := uncaughtPanic(func() { _, _ = mgr.Run([]Command{cmd}) })
+	err, ok := got.(error)
+	if !ok || !errors.Is(err, ErrBackupCleanup) || !errors.Is(err, ErrCommit) || !errors.Is(err, fault.cause) || !errors.Is(err, os.ErrPermission) || errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrRollback) {
+		t.Fatalf("unexpected panic: %v", got)
+	}
+	if fault.changes != 0 {
+		t.Fatalf("unexpected adapter mutations: %d", fault.changes)
+	}
+	if _, err := mgr.Run([]Command{cmd}); !errors.Is(err, ErrRecoveryRequired) {
+		t.Fatalf("next Run returned %v", err)
 	}
 }

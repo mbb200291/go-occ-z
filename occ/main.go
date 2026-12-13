@@ -30,12 +30,17 @@ type TargetAdapter = core.TargetAdapter
 // ErrConflict marks validation conflicts. Only a bare internal conflict is retried.
 var ErrConflict = core.ErrConflict
 
-// ErrCommit reports a commit failure after a successful rollback.
+// ErrCommit reports a failure while preparing or applying a commit.
+// A storage panic can also wrap ErrCommit when the manager requires recovery.
 var ErrCommit = core.ErrCommit
 
 // ErrCommitUncertain identifies a panic after backup removal could not be synced.
 // Stop processing transactions and recover on restart.
 var ErrCommitUncertain = core.ErrCommitUncertain
+
+// ErrBackupCleanup means an incomplete backup could not be durably removed.
+// No target was changed. Restart with the same storage and working directory.
+var ErrBackupCleanup = core.ErrBackupCleanup
 
 // StoragePanicError preserves the original panic value and the storage phase.
 type StoragePanicError = core.StoragePanicError
@@ -159,7 +164,7 @@ func (mgr *occManager) runOnce(cmds []Command) ([]any, error) {
 		if value := recover(); value != nil {
 			var storagePanic *StoragePanicError
 			if err, ok := value.(error); ok &&
-				(errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrRollback) || errors.As(err, &storagePanic)) {
+				(errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrBackupCleanup) || errors.Is(err, ErrRollback) || errors.As(err, &storagePanic)) {
 				mgr.recoveryRequired.Store(true)
 			}
 			panic(value)

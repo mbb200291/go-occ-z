@@ -111,7 +111,7 @@ flowchart TD
 
     backup -->|Error| discard[Discard incomplete backup]
     discard -->|Success| failed
-    discard -->|Error| panicnode
+    discard -->|Error| cleanupPanic[Panic with ErrBackupCleanup]
     write -->|Error| rollback[Withdraw: validate and replay backup]
     unlink -->|Error| rollback
     rollback -->|Success| failed[Set WriteTime and return ErrCommit]

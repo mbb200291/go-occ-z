@@ -17,6 +17,8 @@ const backupSuffix = ".jsonl"
 
 var ErrCommitUncertain = errors.New("occ: commit durability uncertain")
 
+var ErrBackupCleanup = errors.New("occ: incomplete backup cleanup failed")
+
 type StoragePanicError struct {
 	Phase string
 	Value any
@@ -109,6 +111,8 @@ func (bfh *BackupFileHandler) Sync() error {
 	return nil
 }
 
+var errBackupRemovalSync = errors.New("backup removed but directory sync failed")
+
 func (bfh *BackupFileHandler) RemoveBackups() error {
 	if err := os.Remove(bfh.path()); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -117,7 +121,7 @@ func (bfh *BackupFileHandler) RemoveBackups() error {
 		return err
 	}
 	if err := SyncDir(".occ"); err != nil {
-		return fmt.Errorf("%w: sync backup deletion: %w", ErrCommitUncertain, err)
+		return fmt.Errorf("%w: %w", errBackupRemovalSync, err)
 	}
 	return nil
 }
@@ -229,6 +233,8 @@ func (bfh *BackupFileHandler) prepareChanges(txn Transaction, adpt TargetAdapter
 	return changes, nil
 }
 
+var errNeedsRollback = errors.New("commit failed after writes began")
+
 // Commit persists all backups before applying the first change.
 func Commit(txn Transaction, adpt TargetAdapter) error {
 	defer wrapStoragePanic("commit")
@@ -237,7 +243,7 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 	if err != nil {
 		// No target has changed. Discard the partial backup before accepting more work.
 		if cleanupErr := bfh.RemoveBackups(); cleanupErr != nil {
-			panic(errors.Join(ErrCommit, err, fmt.Errorf("%w: discard incomplete backup: %w", ErrRollback, cleanupErr)))
+			return errors.Join(err, fmt.Errorf("%w: %w", ErrBackupCleanup, cleanupErr))
 		}
 		return err
 	}
@@ -251,10 +257,16 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 			err = adpt.Delete(change.target)
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errNeedsRollback, err)
 		}
 	}
-	return bfh.RemoveBackups()
+	if err := bfh.RemoveBackups(); err != nil {
+		if errors.Is(err, errBackupRemovalSync) {
+			return fmt.Errorf("%w: %w", ErrCommitUncertain, err)
+		}
+		return fmt.Errorf("%w: %w", errNeedsRollback, err)
+	}
+	return nil
 }
 
 // commitWithRollback restores the backup on a recoverable commit failure.
@@ -264,8 +276,11 @@ func commitWithRollback(txn Transaction, adpt TargetAdapter) error {
 		return nil
 	}
 	err = fmt.Errorf("%w : %w", ErrCommit, err)
-	if errors.Is(err, ErrCommitUncertain) {
-		panic(err)
+	if !errors.Is(err, errNeedsRollback) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrBackupCleanup) {
+			panic(err)
+		}
+		return err
 	}
 	if rollbackErr := Withdraw(txn.GetID(), adpt); rollbackErr != nil {
 		panic(errors.Join(ErrCommit, fmt.Errorf("%w: %w", ErrRollback, rollbackErr), err))

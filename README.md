@@ -140,7 +140,9 @@ and restores pending `.occ/<txnID>.jsonl` backups before returning. Keep the
 working directory, `.occ`, storage, and adapter together. See the
 [release notes](CHANGELOG.md) for API and backup format compatibility.
 
-If a commit fails but rollback succeeds, `Run` returns `ErrCommit`. A panic
+If backup preparation fails, OCC discards the incomplete backup before returning
+`ErrCommit`. A cleanup failure raises `ErrBackupCleanup` and requires a restart.
+The targets are still unchanged. If a write fails but rollback succeeds, `Run` returns `ErrCommit`. A panic
 with `ErrRollback` or `ErrCommitUncertain` calls for a restart with the same
 storage and working directory. If an adapter panics during commit or rollback, the manager raises a
 `*occ.StoragePanicError` with the phase and original panic value and requires a restart. The manager rejects later attempts with
