@@ -84,7 +84,7 @@ type occManager struct {
 // Omitted settings use defaults
 // It recovers pending transactions and holds the working directory's .occ lock
 // until process exit. Keep the working directory and storage association unchanged.
-func NewManager(adpt TargetAdapter, configs ...Config) (*occManager, error) {
+func NewManager(adpt TargetAdapter, configs ...Config) (mgr *occManager, err error) {
 	if adpt == nil {
 		err := fmt.Errorf("%w : nil adaptor", ErrIniManager)
 		return nil, err
@@ -98,9 +98,14 @@ func NewManager(adpt TargetAdapter, configs ...Config) (*occManager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIniManager, err)
 	}
+	defer func() {
+		if mgr == nil {
+			err = errors.Join(err, lock.Close())
+		}
+	}()
 	// Persist the .occ entry in the working directory before recovery starts.
 	if err := core.SyncDir("."); err != nil {
-		return nil, errors.Join(fmt.Errorf("%w: sync working directory: %w", ErrIniManager, err), lock.Close())
+		return nil, fmt.Errorf("%w: sync working directory: %w", ErrIniManager, err)
 	}
 	manager := occManager{
 		lock:         lock,
@@ -110,9 +115,9 @@ func NewManager(adpt TargetAdapter, configs ...Config) (*occManager, error) {
 		adpt:         adpt,
 	}
 	if err := manager.recovery(); err != nil {
-		return nil, errors.Join(fmt.Errorf("%w: recovery: %w", ErrIniManager, err), lock.Close())
+		return nil, fmt.Errorf("%w: recovery: %w", ErrIniManager, err)
 	}
-	retainLock(lock)
+	processLock = lock
 	return &manager, nil
 }
 

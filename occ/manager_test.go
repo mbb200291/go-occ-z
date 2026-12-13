@@ -334,6 +334,28 @@ func TestStartupRecoveryFailureReleasesLock(t *testing.T) {
 	}
 }
 
+func TestStartupRecoveryPanicReleasesLock(t *testing.T) {
+	t.Chdir(t.TempDir())
+	backup := core.NewBackupFileHandler("pending")
+	if err := backup.SaveBackup(core.BackupEntry{Target: "x", Exist: true, Content: []byte("7")}); err != nil {
+		t.Fatal(err)
+	}
+	a := &memoryAdapter{values: map[string]int{"x": 9}}
+	got := uncaughtPanic(func() { _, _ = NewManager(panicOnWrite{a, 1, "restore failed"}) })
+	failure, ok := got.(*StoragePanicError)
+	if !ok || failure.Phase != "rollback" || failure.Value != "restore failed" {
+		t.Fatalf("unexpected panic: %v", got)
+	}
+	mgr, err := NewManager(a)
+	if err != nil {
+		t.Fatalf("retry startup recovery: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.lock.Close() })
+	if a.values["x"] != 7 || a.writes != 2 {
+		t.Fatalf("expected recovery to replay the backup, x=%v writes=%d", a.values["x"], a.writes)
+	}
+}
+
 func TestDisjointTransactionsDoNotRetry(t *testing.T) {
 	m, _ := testManager(t)
 	ready := make(chan struct{}, 2)
