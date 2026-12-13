@@ -1,15 +1,24 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
-- Add unit and integration tests for validation, retries, transaction outcomes,
-  concurrent updates, rollback, recovery, and cross-process directory locking.
-- Add a unit-test CI workflow and README status badge, with coverage artifacts.
-- Document adapter isolation, retry side effects, errors, directory ownership,
-  existing-target-only updates, and recovery/durability limitations.
-- Declare the missing flock dependency and require Go 1.25 (the minimum required
-  by the selected flock/x/sys versions).
-- Reject nil commands with ErrIniTxn instead of panicking.
+- `Context.ReadData(key)` replaces `GetData` and returns `(value, exists, error)`.
+  Reads of missing keys participate in conflict validation. `SetData` returns an
+  error and stages a create or update. `DeleteData` stages a deletion.
+- Adapters must update `Read` to report existence and implement `Delete`.
+  `Write` creates or replaces a target. Both `Write` and `Delete` must be safe
+  to replay during recovery. Deleting an absent target succeeds.
+- Each transaction saves the original target states in one JSONL backup and
+  syncs it once before the first storage change. Removing the backup commits
+  the transaction. This format is incompatible with the v0.1.0 journal.
+- An adapter panic during commit or rollback raises `*occ.StoragePanicError`
+  with the phase and original panic value. After a storage panic, a failed
+  rollback, or an uncertain commit, the manager rejects new attempts with
+  `ErrRecoveryRequired`. Restart with the same storage and working directory.
 
-No stable release or production durability guarantee is implied by these changes.
-Before tagging, run the CI matrix and verify installation using the intended tag.
+### Upgrading from v0.1.0
+
+Stop accepting transactions and let active transactions finish. Restart v0.1.0
+with the same working directory and storage to run recovery. Once recovery
+succeeds, confirm that no `.occ/<txnID>/journal` files remain, then stop the
+old process and start v0.2.0.

@@ -43,7 +43,7 @@
 
   <rect x="850" y="310" width="230" height="104" rx="10" fill="#edf6f1" stroke="#a9cbbb" stroke-width="1.5"/>
   <text x="965" y="351" class="label">Commit Changes</text>
-  <text x="965" y="382" class="small">Backup · Journal · Write</text>
+  <text x="965" y="382" class="small">Backup · Write · Finalize</text>
 
   <path d="M262 362H306" class="line"/>
   <path d="M532 362H576" class="line"/>

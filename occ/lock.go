@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"github.com/gofrs/flock"
 )
@@ -12,18 +11,8 @@ import (
 // ErrDirectoryInUse means another manager or process owns this .occ directory.
 var ErrDirectoryInUse = errors.New("occ: state directory is already in use")
 
-// Keep successful locks reachable until process exit, even if a Manager is
-// garbage-collected. This mutex is used only during initialization.
-var processLocks struct {
-	sync.Mutex
-	locks []*flock.Flock
-}
-
-func retainLock(lock *flock.Flock) {
-	processLocks.Lock()
-	defer processLocks.Unlock()
-	processLocks.locks = append(processLocks.locks, lock)
-}
+// Keep the working directory's lock reachable until process exit.
+var processLock *flock.Flock
 
 func acquireLock() (*flock.Flock, error) {
 	root, err := filepath.Abs(".occ")

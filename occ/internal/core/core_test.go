@@ -7,20 +7,18 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
 
 type testSet map[string]bool
 
-func (s testSet) Contains(k string) bool { return s[k] }
+func (s testSet) Contains(k string) bool { _, ok := s[k]; return ok }
 func (s testSet) Size() int              { return len(s) }
-func (s testSet) All() iter.Seq[string] {
-	return func(yield func(string) bool) {
+func (s testSet) All() iter.Seq2[string, bool] {
+	return func(yield func(string, bool) bool) {
 		for k := range s {
-			if !yield(k) {
+			if !yield(k, s[k]) {
 				return
 			}
 		}
@@ -42,16 +40,16 @@ type testTxn struct {
 	data          map[string]any
 }
 
-func (t *testTxn) GetID() string             { return t.id }
-func (t *testTxn) GetReadTime() uint64       { return t.r }
-func (t *testTxn) GetValidateTime() uint64   { return t.v }
-func (t *testTxn) GetWriteTime() uint64      { return t.w }
-func (t *testTxn) SetReadTime(v uint64)      { t.r = v }
-func (t *testTxn) SetValidateTime(v uint64)  { t.v = v }
-func (t *testTxn) SetWriteTime(v uint64)     { t.w = v }
-func (t *testTxn) GetReadSet() Set           { return t.reads }
-func (t *testTxn) GetWriteSet() Set          { return t.writes }
-func (t *testTxn) GetWriteData(k string) any { return t.data[k] }
+func (t *testTxn) GetID() string            { return t.id }
+func (t *testTxn) GetReadTime() uint64      { return t.r }
+func (t *testTxn) GetValidateTime() uint64  { return t.v }
+func (t *testTxn) GetWriteTime() uint64     { return t.w }
+func (t *testTxn) SetReadTime(v uint64)     { t.r = v }
+func (t *testTxn) SetValidateTime(v uint64) { t.v = v }
+func (t *testTxn) SetWriteTime(v uint64)    { t.w = v }
+func (t *testTxn) GetReadSet() Set          { return t.reads }
+func (t *testTxn) GetWriteSet() Set         { return t.writes }
+func (t *testTxn) GetData(k string) any     { return t.data[k] }
 
 func TestValidationRules(t *testing.T) {
 	for _, tc := range []struct {
@@ -114,12 +112,12 @@ type testAdapter struct {
 	writes    int
 }
 
-func (a *testAdapter) Read(k string) (any, error) {
+func (a *testAdapter) Read(k string) (any, bool, error) {
 	v, ok := a.values[k]
 	if !ok {
-		return nil, os.ErrNotExist
+		return nil, false, nil
 	}
-	return v, nil
+	return v, true, nil
 }
 func (a *testAdapter) Write(k string, v any) error {
 	a.writes++
@@ -129,122 +127,103 @@ func (a *testAdapter) Write(k string, v any) error {
 	a.values[k] = v.(string)
 	return nil
 }
+func (a *testAdapter) Delete(k string) error             { delete(a.values, k); return nil }
 func (a *testAdapter) Serialize(v any) ([]byte, error)   { return []byte(v.(string)), nil }
 func (a *testAdapter) UnSerialize(b []byte) (any, error) { return string(b), nil }
-func prepareJournal(t *testing.T, id, target, tail string) {
+func prepareBackup(t *testing.T, id, target, tail string) string {
 	t.Helper()
-	if err := saveBackup(id, target, []byte("old")); err != nil {
-		t.Fatal(err)
-	}
-	if err := appendLog(id, "WRITE", target); err != nil {
+	h := NewBackupFileHandler(id)
+	if err := h.SaveBackup(BackupEntry{Target: target, Exist: true, Content: []byte("old")}); err != nil {
 		t.Fatal(err)
 	}
 	if tail != "" {
-		f, e := os.OpenFile(journalPath(id), os.O_APPEND|os.O_WRONLY, 0600)
-		if e != nil {
-			t.Fatal(e)
+		f, err := os.OpenFile(h.path(), os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, e = f.WriteString(tail)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if e = f.Close(); e != nil {
-			t.Fatal(e)
+		_, err = f.WriteString(tail)
+		if err := errors.Join(err, f.Close()); err != nil {
+			t.Fatal(err)
 		}
 	}
+	if err := h.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	return h.path()
 }
-func TestRecoveryJournalStates(t *testing.T) {
-	for _, tc := range []struct {
-		name, tail string
-		committed  bool
-		want       string
-	}{{"unfinished", "", false, "old"}, {"partial revert", "REV", false, "old"}, {"partial commit", "COMM", false, "old"}, {"committed", "COMMIT\n", true, "new"}} {
-		t.Run(tc.name, func(t *testing.T) {
+
+func TestRecoveryBackupStates(t *testing.T) {
+	for _, tail := range []string{"", `{"TargetBytes":`} {
+		t.Run(fmt.Sprintf("tail length %d", len(tail)), func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			target := "path with spaces/電影\n"
-			prepareJournal(t, "txn", target, tc.tail)
+			path := prepareBackup(t, "txn", target, tail)
 			a := &testAdapter{values: map[string]string{target: "new"}}
-			ids, err := Recovery(a)
-			if err != nil {
+			if err := Recovery(a); err != nil {
 				t.Fatal(err)
 			}
-			if (len(ids) == 1) != tc.committed || a.values[target] != tc.want {
-				t.Fatalf("ids=%v values=%v", ids, a.values)
+			if a.values[target] != "old" {
+				t.Fatal(a.values)
 			}
-			if _, e := os.Stat(transactionDir("txn")); !os.IsNotExist(e) {
-				t.Fatalf("not cleaned: %v", e)
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("backup not cleaned: %v", err)
 			}
-			if _, err := Recovery(a); err != nil {
-				t.Fatal(err)
+			if err := Recovery(a); err != nil || a.writes != 1 {
+				t.Fatalf("recovery replayed removed backup: %v, writes=%d", err, a.writes)
 			}
 		})
 	}
 }
+
 func TestRecoveryCanResumeAfterFailure(t *testing.T) {
 	t.Chdir(t.TempDir())
-	prepareJournal(t, "txn", "x", "REV")
+	path := prepareBackup(t, "txn", "x", `{"TargetBytes":`)
 	a := &testAdapter{values: map[string]string{"x": "new"}, failWrite: true}
-	if _, err := Recovery(a); err == nil {
+	if err := Recovery(a); err == nil {
 		t.Fatal("expected error")
 	}
-	b, err := os.ReadFile(journalPath("txn"))
-	if err != nil || !strings.HasSuffix(string(b), "\n") {
-		t.Fatalf("tail not truncated: %q %v", b, err)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("backup not retained: %v", err)
 	}
 	a.failWrite = false
-	if _, err := Recovery(a); err != nil {
+	if err := Recovery(a); err != nil {
 		t.Fatal(err)
 	}
 	if a.values["x"] != "old" {
 		t.Fatal(a.values)
 	}
 }
+
 func TestRecoveryRejectsCorruptCompleteRecord(t *testing.T) {
 	t.Chdir(t.TempDir())
-	prepareJournal(t, "txn", "x", "BROKEN\n")
-	before, _ := os.ReadFile(journalPath("txn"))
+	path := prepareBackup(t, "txn", "x", "BROKEN\n")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := &testAdapter{values: map[string]string{"x": "new"}}
-	if _, err := Recovery(a); err == nil {
+	if err := Recovery(a); err == nil {
 		t.Fatal("expected error")
 	}
-	after, _ := os.ReadFile(journalPath("txn"))
-	if string(before) != string(after) || a.writes != 0 {
-		t.Fatal("corrupt journal mutated storage")
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) || a.writes != 0 {
+		t.Fatal("corrupt backup changed storage or backup", err)
 	}
 }
-func TestRecoveryWithoutJournal(t *testing.T) {
+
+func TestRecoveryWithoutBackup(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if err := os.MkdirAll(filepath.Join(transactionDir("txn"), "backup"), 0700); err != nil {
+	if err := os.MkdirAll(".occ", 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Recovery(&testAdapter{}); err != nil {
+	if err := Recovery(&testAdapter{}); err != nil {
 		t.Fatal(err)
-	}
-	if _, e := os.Stat(transactionDir("txn")); !os.IsNotExist(e) {
-		t.Fatal(e)
-	}
-}
-func TestRecoverySkipsRevertedTarget(t *testing.T) {
-	t.Chdir(t.TempDir())
-	prepareJournal(t, "txn", "x", "")
-	if err := appendLog("txn", "REVERT", "x"); err != nil {
-		t.Fatal(err)
-	}
-	if err := discardBackup("txn", "x"); err != nil {
-		t.Fatal(err)
-	}
-	a := &testAdapter{values: map[string]string{"x": "old"}}
-	if _, err := Recovery(a); err != nil {
-		t.Fatal(err)
-	}
-	if a.writes != 0 {
-		t.Fatal("replayed completed rollback")
 	}
 }
 
 func TestRecoveryAfterProcessExit(t *testing.T) {
 	if os.Getenv("OCC_TEST_CRASH") == "1" {
-		prepareJournal(t, "crashed", "x", "REV")
+		prepareBackup(t, "crashed", "x", `{"TargetBytes":`)
 		os.Exit(17)
 	}
 	t.Chdir(t.TempDir())
@@ -256,7 +235,7 @@ func TestRecoveryAfterProcessExit(t *testing.T) {
 		t.Fatalf("child %v %s", e, b)
 	}
 	a := &testAdapter{values: map[string]string{"x": "new"}}
-	if _, e := Recovery(a); e != nil {
+	if e := Recovery(a); e != nil {
 		t.Fatal(e)
 	}
 	if a.values["x"] != "old" {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -13,7 +14,7 @@ import (
 )
 
 // Context holds private transaction data. Use it only during Execute.
-// Propagate read errors; SetData only stages updates to existing targets.
+// Propagate read errors and stage changes through SetData and DeleteData.
 type Context = core.Context
 
 // Command may run again after a conflict. Keep side effects in Context.
@@ -29,8 +30,20 @@ type TargetAdapter = core.TargetAdapter
 // ErrConflict marks validation conflicts. Only a bare internal conflict is retried.
 var ErrConflict = core.ErrConflict
 
-// ErrCommit reports a commit failure after a successful rollback.
+// ErrCommit reports a failure while preparing or applying a commit.
+// A storage panic can also wrap ErrCommit when the manager requires recovery.
 var ErrCommit = core.ErrCommit
+
+// ErrCommitUncertain identifies a panic after backup removal could not be synced.
+// Stop processing transactions and recover on restart.
+var ErrCommitUncertain = core.ErrCommitUncertain
+
+// ErrBackupCleanup means an incomplete backup could not be durably removed.
+// No target was changed. Restart with the same storage and working directory.
+var ErrBackupCleanup = core.ErrBackupCleanup
+
+// StoragePanicError preserves the original panic value and the storage phase.
+type StoragePanicError = core.StoragePanicError
 
 // ErrExecute wraps a command error; the transaction is not committed.
 var ErrExecute = core.ErrExecute
@@ -41,6 +54,10 @@ var ErrRead = core.ErrRead
 // ErrRollback identifies rollback failure in a panic value. Stop using storage
 // and recover it on restart; do not continue after recovering this panic.
 var ErrRollback = core.ErrRollback
+
+// ErrRecoveryRequired reports that the manager needs startup recovery before
+// it can accept more transactions.
+var ErrRecoveryRequired = errors.New("occ: restart required for recovery")
 
 // ErrIniManager wraps configuration, lock, or startup recovery errors.
 var ErrIniManager = errors.New("occ: create occ manager failed")
@@ -58,12 +75,13 @@ type Manager interface {
 }
 
 type occManager struct {
-	runMu        sync.RWMutex
-	lock         *flock.Flock
-	retryOptions RetryOptions
-	prevTxn      core.TransactionContainer
-	ongoingTxn   core.TransactionContainer
-	adpt         core.TargetAdapter
+	recoveryRequired atomic.Bool
+	runMu            sync.RWMutex
+	lock             *flock.Flock
+	retryOptions     RetryOptions
+	prevTxn          core.TransactionContainer
+	ongoingTxn       core.TransactionContainer
+	adpt             core.TargetAdapter
 }
 
 // NewManager requires a non-nil adapter
@@ -71,7 +89,7 @@ type occManager struct {
 // Omitted settings use defaults
 // It recovers pending transactions and holds the working directory's .occ lock
 // until process exit. Keep the working directory and storage association unchanged.
-func NewManager(adpt TargetAdapter, configs ...Config) (*occManager, error) {
+func NewManager(adpt TargetAdapter, configs ...Config) (mgr *occManager, err error) {
 	if adpt == nil {
 		err := fmt.Errorf("%w : nil adaptor", ErrIniManager)
 		return nil, err
@@ -85,6 +103,15 @@ func NewManager(adpt TargetAdapter, configs ...Config) (*occManager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIniManager, err)
 	}
+	defer func() {
+		if mgr == nil {
+			err = errors.Join(err, lock.Close())
+		}
+	}()
+	// Persist the .occ entry in the working directory before recovery starts.
+	if err := core.SyncDir("."); err != nil {
+		return nil, fmt.Errorf("%w: sync working directory: %w", ErrIniManager, err)
+	}
 	manager := occManager{
 		lock:         lock,
 		retryOptions: options,
@@ -93,9 +120,9 @@ func NewManager(adpt TargetAdapter, configs ...Config) (*occManager, error) {
 		adpt:         adpt,
 	}
 	if err := manager.recovery(); err != nil {
-		return nil, errors.Join(fmt.Errorf("%w: recovery: %w", ErrIniManager, err), lock.Close())
+		return nil, fmt.Errorf("%w: recovery: %w", ErrIniManager, err)
 	}
-	retainLock(lock)
+	processLock = lock
 	return &manager, nil
 }
 
@@ -130,6 +157,19 @@ func (mgr *occManager) run(cmds []Command) ([]any, error) {
 }
 
 func (mgr *occManager) runOnce(cmds []Command) ([]any, error) {
+	if mgr.recoveryRequired.Load() {
+		return nil, ErrRecoveryRequired
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			var storagePanic *StoragePanicError
+			if err, ok := value.(error); ok &&
+				(errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrBackupCleanup) || errors.Is(err, ErrRollback) || errors.As(err, &storagePanic)) {
+				mgr.recoveryRequired.Store(true)
+			}
+			panic(value)
+		}
+	}()
 	ctx := imp.NewOccContext(mgr.adpt)
 	txn, err := imp.NewOccTransaction(cmds, ctx)
 	var outcomes []any
@@ -143,8 +183,7 @@ func (mgr *occManager) runOnce(cmds []Command) ([]any, error) {
 }
 
 func (mgr *occManager) recovery() error {
-	_, err := core.Recovery(mgr.adpt)
-	return err
+	return core.Recovery(mgr.adpt)
 }
 
 // RetryOptions controls conflict retries and exponential backoff.

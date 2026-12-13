@@ -87,21 +87,7 @@ func Process(txn Transaction, ctx Context, adpt TargetAdapter, cmds []Command, p
 
 	// write phase -- finalize changes to production zone
 	if txn.GetWriteSet().Size() > 0 {
-		err = Commit(txn, adpt)
-
-		if err != nil {
-			err = fmt.Errorf("%w : %w", ErrCommit, err)
-			committed, wErr := Withdraw(txn.GetID(), adpt)
-			if committed {
-				// commit had been success
-				txn.SetWriteTime(NextTimestamp())
-				return outcomes, nil
-			}
-			if wErr != nil {
-				// encounter rollback fail, throw panic.
-				// System should recovery by run tidyup
-				panic(errors.Join(ErrCommit, fmt.Errorf("%w: %w", ErrRollback, wErr), err))
-			}
+		if err := commitWithRollback(txn, adpt); err != nil {
 			// the dirty interval includes rollback
 			txn.SetWriteTime(NextTimestamp())
 			return nil, err
@@ -132,7 +118,7 @@ func init() {
 type Set interface {
 	IsDisjoint(Set) bool
 	Contains(string) bool
-	All() iter.Seq[string]
+	All() iter.Seq2[string, bool]
 	Size() int
 }
 
@@ -152,7 +138,7 @@ type Transaction interface {
 	GetWriteSet() Set
 	GetReadSet() Set
 
-	GetWriteData(string) any
+	GetData(string) any
 }
 
 type TransactionContainer interface {
