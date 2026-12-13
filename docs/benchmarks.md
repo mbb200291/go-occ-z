@@ -31,24 +31,25 @@ go run ./cmd/matrix-bench -n 8 -requests 10 -workers 10 \
 
 ## JSONL backup latency
 
-The direct baseline uses the same adapter writes as `Commit`. The JSONL run
-also reads and serializes the original data, appends and syncs the backup,
-then removes it and syncs its directory. The comparison excludes command
-execution, OCC validation, retries, and initialization.
+Each transaction updates 1, 4, or 8 existing three-byte values. Direct writes
+call the adapter. The JSONL case calls `Commit`, which backs up all targets
+and syncs the backup before the first write. Both cases use the same adapter.
+The file adapter syncs each target write. The memory adapter keeps targets in
+RAM, and its JSONL backup goes to disk.
 
-Median milliseconds per commit across five runs of 100 operations each.
-File-backed targets sync their data in both modes.
+Times are in milliseconds per transaction on an Apple M4 running macOS and
+Go 1.25.0. Each value is the median of five runs of 100 transactions. Added
+latency is the difference between the unrounded medians. The benchmark excludes
+command execution, validation, retries, and manager initialization.
 
-| Storage | Targets | Direct | With JSONL | Added |
+| Storage | Targets | Direct | With JSONL | Added latency |
 | --- | ---: | ---: | ---: | ---: |
-| Memory | 1 | <0.001 | 9.28 | 9.28 |
-| Memory | 8 | <0.001 | 33.81 | 33.80 |
-| File | 1 | 3.60 | 12.97 | 9.37 |
-| File | 8 | 30.85 | 71.63 | 40.78 |
-
-The added column uses the unrounded medians. These are local measurements
-from one macOS machine with Go 1.25. Disk and filesystem behavior can change
-the results.
+| Memory | 1 | <0.001 | 9.14 | 9.14 |
+| Memory | 4 | <0.001 | 9.34 | 9.33 |
+| Memory | 8 | <0.001 | 9.70 | 9.70 |
+| File | 1 | 4.35 | 12.95 | 8.60 |
+| File | 4 | 16.73 | 24.62 | 7.89 |
+| File | 8 | 30.21 | 39.63 | 9.42 |
 
 ```sh
 go test ./occ/internal/core -run '^$' -bench '^BenchmarkCommitBackup$' -benchtime=100x -count=5

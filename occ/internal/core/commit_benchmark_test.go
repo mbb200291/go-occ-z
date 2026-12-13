@@ -53,7 +53,7 @@ func (benchmarkFileAdapter) UnSerialize(data []byte) (any, error) {
 // Commit's JSONL undo backup. It excludes execution, OCC validation and retries.
 func BenchmarkCommitBackup(b *testing.B) {
 	for _, backend := range []string{"memory", "file"} {
-		for _, size := range []int{1, 8} {
+		for _, size := range []int{1, 4, 8} {
 			for _, useBackup := range []bool{false, true} {
 				mode := "direct"
 				if useBackup {
