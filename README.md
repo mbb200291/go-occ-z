@@ -21,6 +21,8 @@ isolation for transactions through the same manager.
 
 ![OCC architecture](docs/assets/architecture.svg)
 
+Transaction containers use a concurrent skip list to keep transactions in timestamp order ([skipmap](https://github.com/zhangyunhao116/skipmap/tree/v0.10.1)).
+
 [Architecture details](docs/architecture.md) · [CMU OCC lecture](https://15445.courses.cs.cmu.edu/fall2024/schedule.html)
 
 ## Quick start
