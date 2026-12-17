@@ -79,8 +79,7 @@ type occManager struct {
 	runMu            sync.RWMutex
 	lock             *flock.Flock
 	retryOptions     RetryOptions
-	prevTxn          core.TransactionContainer
-	ongoingTxn       core.TransactionContainer
+	coordinator      *memoryCoordinator
 	adpt             core.TargetAdapter
 }
 
@@ -115,8 +114,7 @@ func NewManager(adpt TargetAdapter, configs ...Config) (mgr *occManager, err err
 	manager := occManager{
 		lock:         lock,
 		retryOptions: options,
-		prevTxn:      newTransactionContainer(newSkipMap(), func(txn core.Transaction) uint64 { return txn.GetValidateTime() }),
-		ongoingTxn:   newTransactionContainer(newSkipMap(), func(txn core.Transaction) uint64 { return txn.GetReadTime() }),
+		coordinator:  newMemoryCoordinator(),
 		adpt:         adpt,
 	}
 	if err := manager.recovery(); err != nil {
@@ -176,7 +174,7 @@ func (mgr *occManager) runOnce(cmds []Command) ([]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIniTxn, err)
 	}
-	if outcomes, err = core.Process(txn, ctx, mgr.adpt, cmds, mgr.prevTxn, mgr.ongoingTxn); err != nil {
+	if outcomes, err = core.Process(txn, ctx, mgr.adpt, cmds, mgr.coordinator); err != nil {
 		return nil, err
 	}
 	return outcomes, nil

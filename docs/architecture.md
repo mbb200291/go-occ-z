@@ -24,6 +24,7 @@ flowchart LR
     subgraph api[occ]
         manager[Manager: Run / RunExclusive]
         startup[NewManager: lock and recovery]
+        coord[Memory coordinator]
         ongoing[ongoingTxn: ordered by ReadTime]
         previous[prevTxn: ordered by ValidateTime]
     end
@@ -54,11 +55,12 @@ flowchart LR
     cmd -->|ReadData / SetData / DeleteData| ctx
     ctx -->|read on cache miss| adapter
     txn -->|read and write sets| ctx
-    process -->|register / remove| ongoing
-    process -->|register before validation| previous
-    process --> validate
+    process --> coord
+    coord -->|register / remove| ongoing
+    coord -->|register before validation| previous
+    coord --> validate
     validate -->|compare and purge history| previous
-    process -->|GetMin for purge threshold| ongoing
+    coord -->|GetMin for purge threshold| ongoing
     process --> commit
     commit -->|staged values| txn
     commit -->|read, serialize, write, restore| adapter
@@ -158,6 +160,7 @@ sync and supports process restart recovery only.
 - [Private Context](../internal/context.go)
 - [Transaction state](../internal/transaction.go)
 - [Execution and retries](../internal/core/process.go)
+- [In-memory timestamps and registration](../occ/coordinator.go)
 - [Validation and history cleanup](../internal/core/validate.go)
 - [Commit, rollback, and recovery](../internal/core/commit.go)
 - [Directory ownership lock](../occ/lock.go)
