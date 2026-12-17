@@ -1,9 +1,9 @@
-package occ
+package internal
 
 import (
 	"iter"
 
-	occ "github.com/mbb200291/go-occ-z/occ/internal/core"
+	occ "github.com/mbb200291/go-occ-z/internal/core"
 )
 
 type Set map[string]bool

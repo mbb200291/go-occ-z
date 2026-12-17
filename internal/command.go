@@ -1,6 +1,6 @@
-package occ
+package internal
 
-import "github.com/mbb200291/go-occ-z/occ/internal/core"
+import "github.com/mbb200291/go-occ-z/internal/core"
 
 type CommandBase struct {
 	readOnly  bool

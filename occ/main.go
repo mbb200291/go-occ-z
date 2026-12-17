@@ -9,8 +9,8 @@ import (
 
 	"github.com/gofrs/flock"
 
-	imp "github.com/mbb200291/go-occ-z/occ/internal"
-	"github.com/mbb200291/go-occ-z/occ/internal/core"
+	imp "github.com/mbb200291/go-occ-z/internal"
+	"github.com/mbb200291/go-occ-z/internal/core"
 )
 
 // Context holds private transaction data. Use it only during Execute.
@@ -115,8 +115,8 @@ func NewManager(adpt TargetAdapter, configs ...Config) (mgr *occManager, err err
 	manager := occManager{
 		lock:         lock,
 		retryOptions: options,
-		prevTxn:      imp.NewTransactionContainer(imp.NewSkipMap(), func(txn core.Transaction) uint64 { return txn.GetValidateTime() }),
-		ongoingTxn:   imp.NewTransactionContainer(imp.NewSkipMap(), func(txn core.Transaction) uint64 { return txn.GetReadTime() }),
+		prevTxn:      newTransactionContainer(newSkipMap(), func(txn core.Transaction) uint64 { return txn.GetValidateTime() }),
+		ongoingTxn:   newTransactionContainer(newSkipMap(), func(txn core.Transaction) uint64 { return txn.GetReadTime() }),
 		adpt:         adpt,
 	}
 	if err := manager.recovery(); err != nil {

@@ -1,9 +1,9 @@
-package occ
+package internal
 
 import (
 	"fmt"
 
-	"github.com/mbb200291/go-occ-z/occ/internal/core"
+	"github.com/mbb200291/go-occ-z/internal/core"
 )
 
 type cachedTarget struct {

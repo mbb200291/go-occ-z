@@ -24,16 +24,16 @@ flowchart LR
     subgraph api[occ]
         manager[Manager: Run / RunExclusive]
         startup[NewManager: lock and recovery]
-    end
-
-    subgraph impl[occ/internal]
-        txn[Transaction: ID and timestamps]
-        ctx[Context: private values and dependency sets]
         ongoing[ongoingTxn: ordered by ReadTime]
         previous[prevTxn: ordered by ValidateTime]
     end
 
-    subgraph core[occ/internal/core]
+    subgraph impl[internal]
+        txn[Transaction: ID and timestamps]
+        ctx[Context: private values and dependency sets]
+    end
+
+    subgraph core[internal/core]
         process[Process / RetryProcess]
         validate[Validate]
         commit[Commit / Withdraw]
@@ -155,9 +155,9 @@ sync and supports process restart recovery only.
 ## Source
 
 - [Manager and configuration](../occ/main.go)
-- [Private Context](../occ/internal/context.go)
-- [Transaction state](../occ/internal/transaction.go)
-- [Execution and retries](../occ/internal/core/process.go)
-- [Validation and history cleanup](../occ/internal/core/validate.go)
-- [Commit, rollback, and recovery](../occ/internal/core/commit.go)
+- [Private Context](../internal/context.go)
+- [Transaction state](../internal/transaction.go)
+- [Execution and retries](../internal/core/process.go)
+- [Validation and history cleanup](../internal/core/validate.go)
+- [Commit, rollback, and recovery](../internal/core/commit.go)
 - [Directory ownership lock](../occ/lock.go)

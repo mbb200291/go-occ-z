@@ -1,4 +1,4 @@
-package occ
+package internal
 
 import (
 	"crypto/rand"
@@ -6,7 +6,7 @@ import (
 	"math"
 	"sync/atomic"
 
-	"github.com/mbb200291/go-occ-z/occ/internal/core"
+	"github.com/mbb200291/go-occ-z/internal/core"
 )
 
 type OccTransaction struct {
