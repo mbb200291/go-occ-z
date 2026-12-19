@@ -17,7 +17,7 @@ func TestCoordinatorOverlappingWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.Begin(txn); err != nil {
+		if err := c.Begin(txn, false); err != nil {
 			t.Fatal(err)
 		}
 		if err := ctx.SetData("x", 1); err != nil {
@@ -33,9 +33,9 @@ func TestCoordinatorOverlappingWrites(t *testing.T) {
 	if err := c.Validate(b); err != ErrConflict {
 		t.Fatalf("overlapping writer got %v, want ErrConflict", err)
 	}
-	c.Leave(b)
+	c.Leave(b, false)
 	c.Finish(a)
-	c.Leave(a)
+	c.Leave(a, true)
 	if !(a.GetReadTime() < b.GetReadTime() && b.GetReadTime() < a.GetValidateTime() &&
 		a.GetValidateTime() < b.GetValidateTime() && b.GetValidateTime() < a.GetWriteTime()) {
 		t.Fatal("read, validation and write timestamps must share one clock")
@@ -53,5 +53,5 @@ func TestCoordinatorOverlappingWrites(t *testing.T) {
 		t.Fatal("stale validation history")
 	}
 	c.Finish(next)
-	c.Leave(next)
+	c.Leave(next, true)
 }

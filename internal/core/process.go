@@ -41,19 +41,20 @@ func retryWait(delay time.Duration, jitter bool) time.Duration {
 
 // Coordinator orders attempts and tracks their visibility during validation.
 type Coordinator interface {
-	Begin(Transaction) error    // Assign ReadTime and register before Execute.
-	Validate(Transaction) error // Assign ValidateTime, publish, and remove conflicts.
-	Finish(Transaction) error   // Publish WriteTime after commit or completed rollback.
-	Leave(Transaction) error    // Remove only the ongoing entry, even on panic.
+	Begin(txn Transaction, exclusive bool) error // Assign ReadTime and register before Execute.
+	Validate(Transaction) error                  // Assign ValidateTime, publish, and remove conflicts.
+	Finish(Transaction) error                    // Publish WriteTime after commit or completed rollback.
+	Leave(txn Transaction, validated bool) error // Clean up without discarding a validated writer.
 }
 
-func Process(txn Transaction, ctx Context, adpt TargetAdapter, cmds []Command, coord Coordinator) (outcomes []any, err error) {
+func Process(txn Transaction, ctx Context, adpt TargetAdapter, cmds []Command, coord Coordinator, exclusive bool) (outcomes []any, err error) {
 	txn.SetWriteTime(math.MaxInt64)
-	if err := coord.Begin(txn); err != nil {
+	if err := coord.Begin(txn, exclusive); err != nil {
 		return nil, err
 	}
+	validated := false
 	defer func() {
-		if leaveErr := coord.Leave(txn); leaveErr != nil {
+		if leaveErr := coord.Leave(txn, validated); leaveErr != nil {
 			outcomes = nil
 			err = errors.Join(err, leaveErr)
 		}
@@ -66,6 +67,7 @@ func Process(txn Transaction, ctx Context, adpt TargetAdapter, cmds []Command, c
 	if err := coord.Validate(txn); err != nil {
 		return nil, err
 	}
+	validated = true
 
 	if txn.GetWriteSet().Size() > 0 {
 		err = commitWithRollback(txn, adpt)

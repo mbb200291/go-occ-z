@@ -79,7 +79,7 @@ type occManager struct {
 	runMu            sync.RWMutex
 	lock             *flock.Flock
 	retryOptions     RetryOptions
-	coordinator      *memoryCoordinator
+	coordinator      core.Coordinator
 	adpt             core.TargetAdapter
 }
 
@@ -111,10 +111,17 @@ func NewManager(adpt TargetAdapter, configs ...Config) (mgr *occManager, err err
 	if err := core.SyncDir("."); err != nil {
 		return nil, fmt.Errorf("%w: sync working directory: %w", ErrIniManager, err)
 	}
+	var coord core.Coordinator
+	if len(configs) == 1 {
+		coord = imp.Coordinator(configs[0])
+	}
+	if coord == nil {
+		coord = newMemoryCoordinator()
+	}
 	manager := occManager{
 		lock:         lock,
 		retryOptions: options,
-		coordinator:  newMemoryCoordinator(),
+		coordinator:  coord,
 		adpt:         adpt,
 	}
 	if err := manager.recovery(); err != nil {
@@ -141,20 +148,20 @@ func (mgr *occManager) Run(cmds []Command) ([]any, error) {
 func (mgr *occManager) RunExclusive(cmds []Command) ([]any, error) {
 	mgr.runMu.Lock()
 	defer mgr.runMu.Unlock()
-	return mgr.runOnce(cmds)
+	return mgr.runOnce(cmds, true)
 }
 
 func (mgr *occManager) run(cmds []Command) ([]any, error) {
 	var outcomes []any
 	err := core.RetryProcess(mgr.retryOptions, func() error {
 		var err error
-		outcomes, err = mgr.runOnce(cmds)
+		outcomes, err = mgr.runOnce(cmds, false)
 		return err
 	})
 	return outcomes, err
 }
 
-func (mgr *occManager) runOnce(cmds []Command) ([]any, error) {
+func (mgr *occManager) runOnce(cmds []Command, exclusive bool) ([]any, error) {
 	if mgr.recoveryRequired.Load() {
 		return nil, ErrRecoveryRequired
 	}
@@ -170,14 +177,10 @@ func (mgr *occManager) runOnce(cmds []Command) ([]any, error) {
 	}()
 	ctx := imp.NewOccContext(mgr.adpt)
 	txn, err := imp.NewOccTransaction(cmds, ctx)
-	var outcomes []any
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIniTxn, err)
 	}
-	if outcomes, err = core.Process(txn, ctx, mgr.adpt, cmds, mgr.coordinator); err != nil {
-		return nil, err
-	}
-	return outcomes, nil
+	return core.Process(txn, ctx, mgr.adpt, cmds, mgr.coordinator, exclusive)
 }
 
 func (mgr *occManager) recovery() error {
@@ -189,10 +192,7 @@ func (mgr *occManager) recovery() error {
 type RetryOptions = core.RetryOptions
 
 // Config contains optional manager settings
-type Config struct {
-	// Retry replaces all retry defaults when non-nil. Numeric fields must be valid.
-	Retry *RetryOptions
-}
+type Config = imp.Config
 
 func resolveConfig(configs []Config) (RetryOptions, error) {
 	options := RetryOptions{

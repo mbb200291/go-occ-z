@@ -22,7 +22,8 @@ func newMemoryCoordinator() *memoryCoordinator {
 	}
 }
 
-func (c *memoryCoordinator) Begin(txn core.Transaction) error {
+// The manager already enforces exclusive admission with runMu.
+func (c *memoryCoordinator) Begin(txn core.Transaction, _ bool) error {
 	c.muR.Lock()
 	defer c.muR.Unlock()
 	txn.SetReadTime(c.timestamp.Add(1))
@@ -52,7 +53,7 @@ func (c *memoryCoordinator) Finish(txn core.Transaction) error {
 	return nil
 }
 
-func (c *memoryCoordinator) Leave(txn core.Transaction) error {
+func (c *memoryCoordinator) Leave(txn core.Transaction, _ bool) error {
 	c.ongoingTxn.Remove(txn)
 	return nil
 }
