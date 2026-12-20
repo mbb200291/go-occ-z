@@ -22,14 +22,14 @@ flowchart LR
     end
 
     subgraph api[occ]
-        manager[Manager: Run / RunExclusive]
-        startup[NewManager: lock and recovery]
         coord[Memory coordinator]
         ongoing[ongoingTxn: ordered by ReadTime]
         previous[prevTxn: ordered by ValidateTime]
     end
 
     subgraph impl[internal]
+        manager[Manager: Run / RunExclusive]
+        startup[NewManager: lock and recovery]
         txn[Transaction: ID and timestamps]
         ctx[Context: private values and dependency sets]
     end
@@ -76,8 +76,8 @@ flowchart LR
   `prevTxn` contains validating attempts and retained completed history. A conflict
   removes its own entry. Validation purges visited entries whose WriteTime is
   earlier than every ongoing ReadTime.
-- `runMu.RLock` lets ordinary `Run` calls overlap, including their retries.
-  `RunExclusive` uses `runMu.Lock` for one attempt. The short `muR` and `muV`
+- `RunMu.RLock` lets ordinary `Run` calls overlap, including their retries.
+  `RunExclusive` uses `RunMu.Lock` for one attempt. The short `muR` and `muV`
   critical sections protect timestamp allocation and registration. Validation
   and commit run after those locks are released.
 
@@ -156,11 +156,12 @@ sync and supports process restart recovery only.
 
 ## Source
 
-- [Manager and configuration](../occ/main.go)
+- [Memory manager entry point](../occ/main.go)
+- [Shared manager](../internal/manager.go) and [configuration](../internal/config.go)
 - [Private Context](../internal/context.go)
 - [Transaction state](../internal/transaction.go)
 - [Execution and retries](../internal/core/process.go)
 - [In-memory timestamps and registration](../occ/coordinator.go)
 - [Validation and history cleanup](../internal/core/validate.go)
 - [Commit, rollback, and recovery](../internal/core/commit.go)
-- [Directory ownership lock](../occ/lock.go)
+- [Directory ownership lock](../internal/lock.go)

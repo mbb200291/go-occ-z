@@ -110,7 +110,7 @@ func TestConcurrentCreateTracksMissingRead(t *testing.T) {
 
 func TestDirtyReadDoesNotEscapeRolledBackWrite(t *testing.T) {
 	mgr, adapter := testManager(t)
-	mgr.retryOptions.MaxRetries = 1
+	mgr.manager.RetryOptions.MaxRetries = 1
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -119,7 +119,7 @@ func TestDirtyReadDoesNotEscapeRolledBackWrite(t *testing.T) {
 	dirtyWrite, rollback := make(chan struct{}), make(chan struct{})
 	retrying, rolledBack := make(chan struct{}), make(chan struct{})
 	injected := errors.New("injected write failure after mutation")
-	mgr.adpt = writeHookAdapter{memoryAdapter: adapter, write: func(key string, value any) error {
+	mgr.manager.Adapter = writeHookAdapter{memoryAdapter: adapter, write: func(key string, value any) error {
 		if err := adapter.Write(key, value); err != nil {
 			return err
 		}
@@ -218,7 +218,7 @@ func requireDirectorySyncFault(t *testing.T) {
 func TestCommitUncertainAfterBackupRemoval(t *testing.T) {
 	mgr, adapter := testManager(t)
 	requireDirectorySyncFault(t)
-	mgr.adpt = writeHookAdapter{memoryAdapter: adapter, write: func(key string, value any) error {
+	mgr.manager.Adapter = writeHookAdapter{memoryAdapter: adapter, write: func(key string, value any) error {
 		if err := adapter.Write(key, value); err != nil {
 			return err
 		}
@@ -252,9 +252,9 @@ func TestUpdateOnlyRetriesAfterConcurrentChange(t *testing.T) {
 	for _, change := range []string{"delete", "storage panic"} {
 		t.Run(change, func(t *testing.T) {
 			mgr, adapter := testManager(t)
-			mgr.retryOptions.MaxRetries = 1
+			mgr.manager.RetryOptions.MaxRetries = 1
 			if change == "storage panic" {
-				mgr.adpt = panicOnWrite{adapter, 1, "injected panic"}
+				mgr.manager.Adapter = panicOnWrite{adapter, 1, "injected panic"}
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -338,7 +338,7 @@ func TestIncompleteBackupCleanupSyncFailure(t *testing.T) {
 	mgr, adapter := testManager(t)
 	requireDirectorySyncFault(t)
 	fault := &failSecondBackup{memoryAdapter: adapter, cause: errors.New("backup read failed")}
-	mgr.adpt = fault
+	mgr.manager.Adapter = fault
 	cmd := commandFunc(func(c Context) (any, error) {
 		if err := c.SetData("x", 1); err != nil {
 			return nil, err

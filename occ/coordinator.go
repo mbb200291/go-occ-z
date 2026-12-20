@@ -22,7 +22,7 @@ func newMemoryCoordinator() *memoryCoordinator {
 	}
 }
 
-// The manager already enforces exclusive admission with runMu.
+// The manager already enforces exclusive admission with RunMu.
 func (c *memoryCoordinator) Begin(txn core.Transaction, _ bool) error {
 	c.muR.Lock()
 	defer c.muR.Unlock()

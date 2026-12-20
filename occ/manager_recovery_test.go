@@ -27,7 +27,7 @@ func TestManagerRejectsTransactionsAfterStoragePanic(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = mgr.lock.Close() })
+			t.Cleanup(func() { _ = mgr.manager.Lock.Close() })
 			failure := fmt.Errorf("wrapped failure: %w", cause)
 			cmd := recoveryTestCommand(func(Context) (any, error) { panic(failure) })
 			got := uncaughtPanic(func() { _, _ = mgr.Run([]Command{cmd}) })
@@ -75,7 +75,7 @@ func TestManagerStopsAfterAdapterPanic(t *testing.T) {
 			if phase == "rollback" {
 				cause = errors.New("restore panic")
 			}
-			mgr.adpt = panicOnWrite{a, panicAt, cause}
+			mgr.manager.Adapter = panicOnWrite{a, panicAt, cause}
 			got := uncaughtPanic(func() { _, _ = mgr.Run([]Command{increment("x")}) })
 			failure, ok := got.(*StoragePanicError)
 			if !ok || failure.Phase != phase || failure.Value != cause {
