@@ -6,8 +6,6 @@ import (
 	"iter"
 	"math"
 	"math/rand/v2"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -41,78 +39,47 @@ func retryWait(delay time.Duration, jitter bool) time.Duration {
 	return delay - time.Duration(rand.Int64N(int64(delay/2)+1))
 }
 
-// prevTxn should use validate time as key
-// ongoingTxn should use read time as key
-func Process(txn Transaction, ctx Context, adpt TargetAdapter, cmds []Command, prevTxns, ongoingTxns TransactionContainer) ([]any, error) {
-	// ensure write time is max
-	txn.SetWriteTime(uint64(math.MaxInt64))
+// Coordinator orders attempts and tracks their visibility during validation.
+type Coordinator interface {
+	Begin(txn Transaction, exclusive bool) error // Assign ReadTime and register before Execute.
+	Validate(Transaction) error                  // Assign ValidateTime, publish, and remove conflicts.
+	Finish(Transaction) error                    // Publish WriteTime after commit or completed rollback.
+	Leave(txn Transaction, validated bool) error // Clean up without discarding a validated writer.
+}
 
-	// read phase -- load read set to private zone
-	muR.Lock() // [+] lock
-	txn.SetReadTime(NextTimestamp())
-
-	// register txn to ongoing T and all T
-	ongoingTxns.Add(txn) // ordered by readtime
-	muR.Unlock()         // [-] unlock
-
-	// unregister txn from ongoing T after txn complete
-	defer ongoingTxns.Remove(txn)
-
-	// execute transaction
-	outcomes, err := Execute(ctx, cmds)
-	if err != nil {
-		err = fmt.Errorf("%w : %w", ErrExecute, err)
+func Process(txn Transaction, ctx Context, adpt TargetAdapter, cmds []Command, coord Coordinator, exclusive bool) (outcomes []any, err error) {
+	txn.SetWriteTime(math.MaxInt64)
+	if err := coord.Begin(txn, exclusive); err != nil {
 		return nil, err
 	}
-
-	// set validate
-	muV.Lock() // [+] lock
-	txn.SetValidateTime(NextTimestamp())
-
-	// add txn to prevTxn
-	prevTxns.Add(txn)
-	muV.Unlock() // [-] unlock
-
-	// prepare purge write time till to
-	minTxnReadTime := uint64(math.MaxInt64)
-	if minTxn, exist := ongoingTxns.GetMin(); exist {
-		minTxnReadTime = minTxn.GetReadTime()
-	}
-
-	// run validate
-	if outcome := Validate(txn, prevTxns, minTxnReadTime); !outcome {
-		prevTxns.Remove(txn)
-		return nil, ErrConflict
-	}
-
-	// write phase -- finalize changes to production zone
-	if txn.GetWriteSet().Size() > 0 {
-		if err := commitWithRollback(txn, adpt); err != nil {
-			// the dirty interval includes rollback
-			txn.SetWriteTime(NextTimestamp())
-			return nil, err
+	validated := false
+	defer func() {
+		if leaveErr := coord.Leave(txn, validated); leaveErr != nil {
+			outcomes = nil
+			err = errors.Join(err, leaveErr)
 		}
+	}()
+
+	outcomes, err = Execute(ctx, cmds)
+	if err != nil {
+		return nil, fmt.Errorf("%w : %w", ErrExecute, err)
 	}
+	if err := coord.Validate(txn); err != nil {
+		return nil, err
+	}
+	validated = true
 
-	txn.SetWriteTime(NextTimestamp())
-
+	if txn.GetWriteSet().Size() > 0 {
+		err = commitWithRollback(txn, adpt)
+	}
+	// The dirty interval includes rollback. A storage panic skips Finish.
+	if finishErr := coord.Finish(txn); finishErr != nil {
+		return nil, errors.Join(err, finishErr)
+	}
+	if err != nil {
+		return nil, err
+	}
 	return outcomes, nil
-}
-
-var timestamp atomic.Uint64
-
-// var maxtimestamp atomic.Uint64
-var muR sync.RWMutex
-var muV sync.RWMutex
-
-func NextTimestamp() uint64 {
-	return timestamp.Add(1)
-}
-
-func init() {
-	muR = sync.RWMutex{}
-	muV = sync.RWMutex{}
-
 }
 
 type Set interface {

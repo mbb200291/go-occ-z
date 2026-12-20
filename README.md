@@ -3,7 +3,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/mbb200291/go-occ-z/occ.svg)](https://pkg.go.dev/github.com/mbb200291/go-occ-z/occ)
 [![Release](https://img.shields.io/github/v/release/mbb200291/go-occ-z)](https://github.com/mbb200291/go-occ-z/releases)
 [![MIT License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
-[![Coverage snapshot 90.5%](https://img.shields.io/badge/Coverage%20snapshot-90.5%25-brightgreen)](.github/workflows/test.yml)
+[![Coverage snapshot 90.8%](https://img.shields.io/badge/Coverage%20snapshot-90.8%25-brightgreen)](.github/workflows/test.yml)
 
 # go-occ-z
 
@@ -21,9 +21,34 @@ isolation for transactions through the same manager.
 
 ![OCC architecture](docs/assets/architecture.svg)
 
-Transaction containers use a concurrent skip list to keep transactions in timestamp order ([skipmap](https://github.com/zhangyunhao116/skipmap/tree/v0.10.1)).
+The in-memory manager uses a concurrent skip list to keep transactions in timestamp order ([skipmap](https://github.com/zhangyunhao116/skipmap/tree/v0.10.1)).
 
 [Architecture details](docs/architecture.md) · [CMU OCC lecture](https://15445.courses.cs.cmu.edu/fall2024/schedule.html)
+
+## Conflict check
+
+Before committing, a transaction checks its target keys against each writer
+that entered validation before it. A writer finishes when its commit or rollback completes.
+
+| When did the earlier writer finish? | When does the current transaction pass this check? |
+| --- | --- |
+| Before the current transaction began reading | Always. The transactions can use the same keys. |
+| During the current transaction’s read phase, by the time it enters validation | The current transaction’s read set is disjoint from the earlier writer’s write set. |
+| Still active when the current transaction enters validation | Both the current transaction’s read set and its write set are disjoint from the earlier writer’s write set. |
+
+Each row below the current transaction shows a different possible timeline for
+the earlier writer. `R` marks the start of reading, `V` validation, and `F` completion.
+
+```text
+                        time ->
+Earlier writer, case 1  V------F
+Earlier writer, case 2        V--------------F
+Earlier writer, case 3                    V-------------F
+Current transaction                 R---------------V------F
+```
+
+For example, if both transactions increment the same counter, the second must
+retry if it read the counter while the first was still writing it.
 
 ## Quick start
 
@@ -80,6 +105,34 @@ func runExample(adapter occ.TargetAdapter) (any, error) {
     return outcomes[0], nil
 }
 ```
+
+## Redis coordination (experimental)
+
+Use `occ.NewManager` for goroutines in one process. Use `redisocc.NewManager`
+when several services update the same storage through their adapters.
+
+```sh
+go get github.com/mbb200291/go-occ-z/redisocc
+```
+
+```go
+// Import github.com/redis/go-redis/v9 and github.com/mbb200291/go-occ-z/redisocc.
+client := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+defer client.Close() // Keep the client open for the service lifetime.
+
+manager, err := redisocc.NewManager(adapter, "occ:vm", client)
+if err != nil {
+    return err
+}
+```
+
+Use the same Redis primary, database, prefix and target names across services.
+Disable eviction. Give each process its own working directory for undo backups.
+Redis coordinates transactions while the adapter stores the actual data.
+
+Recovery across services is manual. Automatic failover is unsupported.
+If `errors.Is(err, redisocc.ErrFinish)` is true, stop submissions and check
+the storage before retrying. See [Redis recovery](redisocc/README.md#interrupted-processes).
 
 ## How to integrate
 

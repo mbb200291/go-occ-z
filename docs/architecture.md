@@ -22,18 +22,19 @@ flowchart LR
     end
 
     subgraph api[occ]
-        manager[Manager: Run / RunExclusive]
-        startup[NewManager: lock and recovery]
-    end
-
-    subgraph impl[occ/internal]
-        txn[Transaction: ID and timestamps]
-        ctx[Context: private values and dependency sets]
+        coord[Memory coordinator]
         ongoing[ongoingTxn: ordered by ReadTime]
         previous[prevTxn: ordered by ValidateTime]
     end
 
-    subgraph core[occ/internal/core]
+    subgraph impl[internal]
+        manager[Manager: Run / RunExclusive]
+        startup[NewManager: lock and recovery]
+        txn[Transaction: ID and timestamps]
+        ctx[Context: private values and dependency sets]
+    end
+
+    subgraph core[internal/core]
         process[Process / RetryProcess]
         validate[Validate]
         commit[Commit / Withdraw]
@@ -54,11 +55,12 @@ flowchart LR
     cmd -->|ReadData / SetData / DeleteData| ctx
     ctx -->|read on cache miss| adapter
     txn -->|read and write sets| ctx
-    process -->|register / remove| ongoing
-    process -->|register before validation| previous
-    process --> validate
+    process --> coord
+    coord -->|register / remove| ongoing
+    coord -->|register before validation| previous
+    coord --> validate
     validate -->|compare and purge history| previous
-    process -->|GetMin for purge threshold| ongoing
+    coord -->|GetMin for purge threshold| ongoing
     process --> commit
     commit -->|staged values| txn
     commit -->|read, serialize, write, restore| adapter
@@ -74,8 +76,8 @@ flowchart LR
   `prevTxn` contains validating attempts and retained completed history. A conflict
   removes its own entry. Validation purges visited entries whose WriteTime is
   earlier than every ongoing ReadTime.
-- `runMu.RLock` lets ordinary `Run` calls overlap, including their retries.
-  `RunExclusive` uses `runMu.Lock` for one attempt. The short `muR` and `muV`
+- `RunMu.RLock` lets ordinary `Run` calls overlap, including their retries.
+  `RunExclusive` uses `RunMu.Lock` for one attempt. The short `muR` and `muV`
   critical sections protect timestamp allocation and registration. Validation
   and commit run after those locks are released.
 
@@ -154,10 +156,12 @@ sync and supports process restart recovery only.
 
 ## Source
 
-- [Manager and configuration](../occ/main.go)
-- [Private Context](../occ/internal/context.go)
-- [Transaction state](../occ/internal/transaction.go)
-- [Execution and retries](../occ/internal/core/process.go)
-- [Validation and history cleanup](../occ/internal/core/validate.go)
-- [Commit, rollback, and recovery](../occ/internal/core/commit.go)
-- [Directory ownership lock](../occ/lock.go)
+- [Memory manager entry point](../occ/main.go)
+- [Shared manager](../internal/manager.go) and [configuration](../internal/config.go)
+- [Private Context](../internal/context.go)
+- [Transaction state](../internal/transaction.go)
+- [Execution and retries](../internal/core/process.go)
+- [In-memory timestamps and registration](../occ/coordinator.go)
+- [Validation and history cleanup](../internal/core/validate.go)
+- [Commit, rollback, and recovery](../internal/core/commit.go)
+- [Directory ownership lock](../internal/lock.go)

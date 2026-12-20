@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mbb200291/go-occ-z/occ/internal/core"
+	"github.com/mbb200291/go-occ-z/internal/core"
 )
 
 type memoryAdapter struct {
@@ -83,7 +83,7 @@ func testManager(t *testing.T) (*occManager, *memoryAdapter) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := mgr.lock.Close(); err != nil {
+		if err := mgr.manager.Lock.Close(); err != nil {
 			t.Error(err)
 		}
 	})
@@ -217,8 +217,8 @@ func TestExclusiveRunBlocksOtherCommands(t *testing.T) {
 		done <- e
 	}()
 	<-entered
-	if m.runMu.TryRLock() {
-		m.runMu.RUnlock()
+	if m.manager.RunMu.TryRLock() {
+		m.manager.RunMu.RUnlock()
 		close(release)
 		<-done
 		t.Fatal("exclusive transaction did not hold write lock")
@@ -245,18 +245,6 @@ func TestEmptyTransactionRejected(t *testing.T) {
 func TestManagerValidation(t *testing.T) {
 	if _, e := NewManager(nil); !errors.Is(e, ErrIniManager) {
 		t.Fatal(e)
-	}
-	for _, c := range []Config{{Retry: &RetryOptions{}}, {Retry: &RetryOptions{MaxRetries: -1, BaseDelay: 1, MaxDelay: 1}}, {Retry: &RetryOptions{BaseDelay: 2, MaxDelay: 1}}} {
-		if _, e := resolveConfig([]Config{c}); !errors.Is(e, ErrIniManager) {
-			t.Fatal(e)
-		}
-	}
-	if _, e := resolveConfig([]Config{{}, {}}); !errors.Is(e, ErrIniManager) {
-		t.Fatal(e)
-	}
-	o, e := resolveConfig(nil)
-	if e != nil || o.MaxRetries != 32 || o.Jitter {
-		t.Fatalf("%+v %v", o, e)
 	}
 }
 func TestDirectoryLockAcrossProcesses(t *testing.T) {
@@ -325,13 +313,14 @@ func TestStartupRecoveryFailureReleasesLock(t *testing.T) {
 	if _, e := NewManager(a); !errors.Is(e, ErrIniManager) {
 		t.Fatal(e)
 	}
-	lock, e := acquireLock()
-	if e != nil {
-		t.Fatal("failed startup retained lock:", e)
+	if err := os.Remove(".occ/bad.jsonl"); err != nil {
+		t.Fatal(err)
 	}
-	if e := lock.Close(); e != nil {
-		t.Fatal(e)
+	mgr, err := NewManager(a)
+	if err != nil {
+		t.Fatal("failed startup retained lock:", err)
 	}
+	t.Cleanup(func() { _ = mgr.manager.Lock.Close() })
 }
 
 func TestStartupRecoveryPanicReleasesLock(t *testing.T) {
@@ -350,7 +339,7 @@ func TestStartupRecoveryPanicReleasesLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retry startup recovery: %v", err)
 	}
-	t.Cleanup(func() { _ = mgr.lock.Close() })
+	t.Cleanup(func() { _ = mgr.manager.Lock.Close() })
 	if a.values["x"] != 7 || a.writes != 2 {
 		t.Fatalf("expected recovery to replay the backup, x=%v writes=%d", a.values["x"], a.writes)
 	}

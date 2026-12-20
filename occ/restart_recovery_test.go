@@ -180,7 +180,7 @@ func TestFileAdapterRecoveryAcrossProcesses(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
-				if err := mgr.lock.Close(); err != nil {
+				if err := mgr.manager.Lock.Close(); err != nil {
 					t.Error(err)
 				}
 			})

@@ -1,4 +1,4 @@
-package occ
+package internal
 
 import (
 	"errors"

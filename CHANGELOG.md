@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.0
+
+- Add experimental [Redis coordination](redisocc/README.md) for multiple
+  Go processes sharing target storage. Lua validates read and write sets
+  and coordinates exclusive attempts on a single primary.
+- Keep the in-memory `occ.NewManager` API and the v0.2.0 backup format.
+  Each service needs its own persistent working directory.
+- Return `redisocc.ErrFinish` when Redis completion cannot be confirmed.
+  The affected manager rejects subsequent attempts until restart.
+  Reconcile storage before resubmission. Cross-service recovery is manual.
+
 ## v0.2.0
 
 - `Context.ReadData(key)` replaces `GetData` and returns `(value, exists, error)`.

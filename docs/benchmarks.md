@@ -52,7 +52,7 @@ command execution, validation, retries, and manager initialization.
 | File | 8 | 30.21 | 39.63 | 9.42 |
 
 ```sh
-go test ./occ/internal/core -run '^$' -bench '^BenchmarkCommitBackup$' -benchtime=100x -count=5
+go test ./internal/core -run '^$' -bench '^BenchmarkCommitBackup$' -benchtime=100x -count=5
 ```
 
 [Raw commit timings](benchmark-results/jsonl-commit.txt)

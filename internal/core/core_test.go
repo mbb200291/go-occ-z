@@ -68,7 +68,7 @@ func TestValidationRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prev := &testTxn{w: tc.finish, writes: testSet{"x": true}}
 			cur := &testTxn{r: 10, w: math.MaxInt64, reads: testSet{tc.read: true}, writes: testSet{tc.write: true}}
-			if got := validatePair(prev, cur); got != tc.want {
+			if got := ValidatePair(prev, cur); got != tc.want {
 				t.Fatalf("got %v want %v", got, tc.want)
 			}
 		})

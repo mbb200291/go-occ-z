@@ -1,6 +1,11 @@
 package core
 
-func validatePair(prevTxn, curTxn Transaction) bool {
+type PriorWriter interface {
+	GetWriteTime() uint64
+	GetWriteSet() Set
+}
+
+func ValidatePair(prevTxn PriorWriter, curTxn Transaction) bool {
 	// When meet following critera, consider as not conflict (is valid) between prevTxn and curTxn
 	if prevTxn.GetWriteTime() < curTxn.GetReadTime() { // rule 1: prevTxn's write earlier than curTxn's read
 		return true
@@ -24,7 +29,7 @@ func Validate(curTxn Transaction, prevTxns TransactionContainer, minReadTimeOgTx
 			if prevKey == curTxn.GetValidateTime() {
 				return true // self
 			}
-			pass = pass && validatePair(prevTxn, curTxn)
+			pass = pass && ValidatePair(prevTxn, curTxn)
 			if !pass {
 				return false
 			}
@@ -41,7 +46,7 @@ func Validate(curTxn Transaction, prevTxns TransactionContainer, minReadTimeOgTx
 
 // func Validate(curTxn Transaction, prevTxns TransactionContainer) bool {
 // 	for _, prevTxn := range prevTxns.GetTxns() {
-// 		if !validatePair(prevTxn, curTxn) {
+// 		if !ValidatePair(prevTxn, curTxn) {
 // 			return false
 // 		}
 // 	}
