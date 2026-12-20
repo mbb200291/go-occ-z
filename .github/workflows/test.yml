@@ -26,7 +26,39 @@ jobs:
       - run: go mod download
       - run: go mod verify
       - run: go vet ./...
-      - run: go test -race -count=1 -timeout=5m -coverpkg=./occ/...,./internal/... -coverprofile=coverage.out ./...
+      - name: Enable Redis integration tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+          server=$(command -v redis-server)
+          "$server" --version
+          echo "OCC_REDIS_BIN=$(dirname "$server")" >> "$GITHUB_ENV"
+      - run: go test -race -count=1 -timeout=5m -coverpkg=./occ/...,./internal/...,./redisocc/... -coverprofile=coverage.out ./...
+      - name: Compile both public packages from a separate module
+        run: |
+          cd "$(mktemp -d)"
+          go mod init example.com/consumer
+          go mod edit -replace "github.com/mbb200291/go-occ-z=$GITHUB_WORKSPACE"
+          go mod edit -require github.com/mbb200291/go-occ-z@v0.0.0
+          cat > main.go <<'GO'
+          package main
+          import (
+            "github.com/mbb200291/go-occ-z/occ"
+            "github.com/mbb200291/go-occ-z/redisocc"
+            "github.com/redis/go-redis/v9"
+          )
+          func managers(a occ.TargetAdapter, client *redis.Client) {
+            var m occ.Manager
+            m, _ = occ.NewManager(a)
+            m, _ = redisocc.NewManager(a, "test", client)
+            _ = m.Run
+            _ = m.RunExclusive
+          }
+          func main() {}
+          GO
+          go mod tidy
+          go build .
       - run: go tool cover -func coverage.out
       - uses: actions/upload-artifact@v4
         with:

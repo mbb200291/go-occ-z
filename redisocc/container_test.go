@@ -42,7 +42,7 @@ func TestAcrossProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { server.Process.Kill(); server.Wait() })
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
 	defer cancel()
 	client := testRedisClient(t, socket)
 	for {
@@ -54,6 +54,10 @@ func TestAcrossProcesses(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+
+	t.Run("release", func(t *testing.T) {
+		testRelease(t, ctx, socket, client)
+	})
 
 	t.Run("Lua matches ValidatePair", func(t *testing.T) {
 		for _, phase := range []string{"before", "overlap", "active"} {
@@ -271,11 +275,12 @@ func startWorker(t *testing.T, ctx context.Context, socket, data, mode string) *
 	return w
 }
 
-func launchWorker(t *testing.T, ctx context.Context, socket, data, mode string) *worker {
+func launchWorker(t *testing.T, ctx context.Context, socket, data, mode string, extra ...string) *worker {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRedisWorker$")
 	cmd.Dir = t.TempDir() // independent journal per service, shared target file
 	cmd.Env = append(os.Environ(), "OCC_TEST_SOCKET="+socket, "OCC_TEST_FILE="+data, "OCC_TEST_MODE="+mode)
+	cmd.Env = append(cmd.Env, extra...)
 	stderr := new(bytes.Buffer)
 	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
@@ -370,6 +375,10 @@ func TestRedisWorker(t *testing.T) {
 	mode := os.Getenv("OCC_TEST_MODE")
 	client := testRedisClient(t, socket)
 	adapter := counterFile{os.Getenv("OCC_TEST_FILE"), mode == "crash"}
+	if action := os.Getenv("OCC_TEST_ACTION"); action != "" {
+		runReader(t, adapter, mode, client, action)
+		return
+	}
 	attempts := 0
 	cmds := []occ.Command{command(func(ctx occ.Context) (any, error) {
 		attempts++

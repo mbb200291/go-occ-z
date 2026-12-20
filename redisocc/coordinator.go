@@ -3,15 +3,25 @@ package redisocc
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/mbb200291/go-occ-z/internal/core"
+	"github.com/mbb200291/go-occ-z/occ"
 )
 
+// ErrFinish means Redis completion could not be confirmed after storage processing.
+// Reconcile the transaction before resubmission.
+var ErrFinish = errors.New("redisocc: finish unconfirmed")
+
 type coordinator struct {
-	store *container
+	recoveryRequired atomic.Bool
+	store            *container
 }
 
 func (c *coordinator) Begin(txn core.Transaction, exclusive bool) error {
+	if c.recoveryRequired.Load() {
+		return occ.ErrRecoveryRequired
+	}
 	id := txn.GetID()
 	t, err := c.store.Begin(id, exclusive)
 	if err != nil {
@@ -36,7 +46,8 @@ func (c *coordinator) Validate(txn core.Transaction) error {
 func (c *coordinator) Finish(txn core.Transaction) error {
 	t, err := c.store.Finish(txn.GetID())
 	if err != nil {
-		return fmt.Errorf("finish %s after commit or rollback: %w", txn.GetID(), err)
+		c.recoveryRequired.Store(true)
+		return fmt.Errorf("%w for transaction %s: %w", ErrFinish, txn.GetID(), err)
 	}
 	txn.SetWriteTime(t)
 	return nil

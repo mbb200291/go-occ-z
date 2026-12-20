@@ -42,9 +42,28 @@ validation conflict. New readers and writers wait while the reservation is held.
 Coordination keys have no TTL. An interrupted attempt can therefore keep a
 later exclusive request waiting, which also blocks new attempts for that prefix.
 This includes a process that dies while holding the exclusive reservation.
-For manual recovery, stop the services, establish that old writes have stopped,
-restore outstanding backups with their original adapter and working directories,
-and reconcile the targets before clearing stale Redis state and resuming service.
+
+If the manager cannot confirm `Finish`, it returns `redisocc.ErrFinish` with
+the attempt ID and underlying error. Check with `errors.Is`. Storage processing
+has already ended. A successful write can be visible even though `Run` returned
+an error. If commit also failed, the returned error includes `occ.ErrCommit`.
+The affected manager rejects new attempts with `occ.ErrRecoveryRequired`.
+Other processes and already admitted attempts can still be active.
+
+1. Stop submissions across the prefix. Record the attempt ID, application
+   request ID and error. Preserve every service's working directory.
+2. Quiesce all writers, including outstanding adapter requests. Confirm that
+   no old process can resume writes. A timeout alone is insufficient.
+3. Restore Redis connectivity and storage. Run startup recovery with each
+   original adapter and working directory while traffic stays paused.
+4. Check the affected targets against application records. Redis history can
+   be purged, so a missing transaction hash alone cannot prove rollback.
+5. After reconciliation, retire stale coordination state and restart all
+   services together on a fresh shared prefix. Retry a request only after
+   confirming it had no effect.
+
+Automatic failover and automatic takeover of abandoned attempts are unsupported.
+
 An adapter that times out must ensure its old request cannot overwrite a later
 rollback. A lost reply after commit requires reconciliation before resubmission.
 
