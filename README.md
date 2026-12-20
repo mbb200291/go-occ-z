@@ -25,6 +25,31 @@ Transaction containers use a concurrent skip list to keep transactions in timest
 
 [Architecture details](docs/architecture.md) · [CMU OCC lecture](https://15445.courses.cs.cmu.edu/fall2024/schedule.html)
 
+## Conflict check
+
+Before committing, a transaction checks its target keys against each writer
+that entered validation before it. A writer finishes when its commit or rollback completes.
+
+| When did the earlier writer finish? | When does the current transaction pass this check? |
+| --- | --- |
+| Before the current transaction began reading | Always. The transactions can use the same keys. |
+| During the current transaction’s read phase, by the time it enters validation | The current transaction’s read set is disjoint from the earlier writer’s write set. |
+| Still active when the current transaction enters validation | Both the current transaction’s read set and its write set are disjoint from the earlier writer’s write set. |
+
+Each row below the current transaction shows a different possible timeline for
+the earlier writer. `R` marks the start of reading, `V` validation, and `F` completion.
+
+```text
+                        time ->
+Earlier writer, case 1  V------F
+Earlier writer, case 2        V--------------F
+Earlier writer, case 3                    V-------------F
+Current transaction                 R---------------V------F
+```
+
+For example, if both transactions increment the same counter, the second must
+retry if it read the counter while the first was still writing it.
+
 ## Quick start
 
 ```sh
