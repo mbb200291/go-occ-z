@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add experimental [Redis Cluster coordination](redisocc/README.md#redis-cluster)
+  via `redisocc.NewClusterManager`. Each namespace uses a single hash slot.
+  Automatic failover and cross-slot transactions remain unsupported.
+- Preserve the standalone `redisocc.NewManager` API and v0.3.0 Redis key format.
+  Stop and reconcile all services before switching coordination modes.
+
 ## v0.3.0
 
 - Add experimental [Redis coordination](redisocc/README.md) for multiple

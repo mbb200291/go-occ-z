@@ -1,11 +1,15 @@
 # Redis transaction container
 
-Services that operate on the same targets use one Redis primary and the same
-key prefix. Each process keeps its own working directory and undo backups.
-The target adapter controls the storage format and location.
+Each process keeps its own working directory and undo backups. The target
+adapter controls the storage format and location. Keep the caller-owned
+[go-redis/v9](https://github.com/redis/go-redis) client open until all
+transactions have finished.
 
-Pass a [go-redis/v9](https://github.com/redis/go-redis) client connected to the primary.
-Keep it open until all transactions have finished.
+## Standalone Redis
+
+Services that operate on the same targets must use the same Redis primary,
+database, prefix and target names. Existing v0.3.0 clients and keys need no
+changes.
 
 ```go
 client := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
@@ -17,11 +21,54 @@ if err != nil {
 }
 ```
 
-The manager runs its Lua commands with automatic retries disabled. Other
-commands on the same client keep their configured retry policy.
+## Redis Cluster
 
-Each attempt has a hash at `<prefix>:txn:<id>` with `readTime`, `validateTime`,
-`writeTime` and `writeSet`. Fields appear as the attempt progresses. The write set
+```go
+client := redis.NewClusterClient(&redis.ClusterOptions{
+    Addrs: []string{"127.0.0.1:7000", "127.0.0.1:7001", "127.0.0.1:7002"},
+})
+defer client.Close()
+
+manager, err := redisocc.NewClusterManager(adapter, "occ:vm", client)
+if err != nil {
+    return err
+}
+```
+
+Use a nonempty namespace without `{` or `}`. The manager adds the hash tag.
+All services that can touch the same targets must share the cluster,
+namespace and target names. Different namespaces do not detect each other's
+conflicts, even if Redis assigns them to the same slot.
+
+| Purpose | Standalone prefix `occ:vm` | Cluster namespace `occ:vm` |
+| --- | --- | --- |
+| Logical clock | `occ:vm:clock` | `{occ:vm}:clock` |
+| Active attempts | `occ:vm:ongoing` | `{occ:vm}:ongoing` |
+| Writers | `occ:vm:previous` | `{occ:vm}:previous` |
+| Exclusive admission | `occ:vm:exclusive` | `{occ:vm}:exclusive` |
+| Attempt records | `occ:vm:txn:<id>` | `{occ:vm}:txns` |
+
+Each Cluster script declares all five keys in one slot. A shared hash holds
+fields such as `<id>:readTime` and `<id>:writeSet`. Cleanup removes only the
+selected attempt's fields. One primary handles the entire namespace. To
+spread load across primaries, use separate namespaces only for independent
+sets of targets. Cross-slot transactions are unsupported.
+
+**Switching modes** requires a coordinated cutover. Stop all services, drain
+active transactions and resolve interrupted attempts before switching every
+service to the new layout together. The two layouts do not coordinate with
+each other, even when you pass the same string to both constructors.
+
+## Coordination
+
+The manager disables transport retries for its Lua commands. Cluster clients
+can follow `MOVED` and `ASK` redirects. A partially migrated slot may return
+`TRYAGAIN` for a multi-key script. Do not assume live resharding will be
+uninterrupted. Handle an unconfirmed Finish as described below. Other commands
+on the same client keep their configured retry policy.
+
+Standalone stores each attempt at `<prefix>:txn:<id>`. Both modes track
+`readTime`, `validateTime`, `writeTime` and `writeSet`. Fields appear as the attempt progresses. The write set
 is a JSON array of base64-encoded target names. The `ongoing` sorted set orders
 attempts by read time so cleanup can find the oldest reader. The `previous`
 set holds writer IDs. Lua checks earlier writers and publishes a new writer
@@ -63,18 +110,25 @@ Other processes and already admitted attempts can still be active.
    confirming it had no effect.
 
 Automatic failover and automatic takeover of abandoned attempts are unsupported.
+Cluster routing does not protect against a promoted replica missing coordination
+state. Quiesce all writers and reconcile before resuming after state loss.
 
 An adapter that times out must ensure its old request cannot overwrite a later
 rollback. A lost reply after commit requires reconciliation before resubmission.
 
-Use a dedicated prefix on a single primary with eviction disabled. Loss of Redis
+Use a dedicated prefix or namespace and disable eviction on every node. Loss of Redis
 state or failover to a replica missing an acknowledged write can invalidate
 coordination while services are running.
 
 ## Test
 
-On macOS or Linux, point `OCC_REDIS_BIN` to a directory containing `redis-server`. The tests start a temporary server on a private Unix socket.
+On Linux or macOS, set either variable or both. Standalone tests start a
+temporary Redis server on a private Unix socket. Cluster tests need
+`redis-server` and `redis-cli` (Redis 7 or later) in the same directory.
+They start three disposable primaries on loopback and migrate one test slot.
+No existing cluster is required.
 
 ```sh
-OCC_REDIS_BIN="$(dirname "$(command -v redis-server)")" go test -race -v -count=1 ./redisocc
+bin="$(dirname "$(command -v redis-server)")"
+OCC_REDIS_BIN="$bin" OCC_REDIS_CLUSTER_BIN="$bin" go test -race -v -count=1 ./redisocc
 ```

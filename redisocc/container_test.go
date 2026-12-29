@@ -123,22 +123,7 @@ func TestAcrossProcesses(t *testing.T) {
 	})
 
 	t.Run("concurrent increments", func(t *testing.T) {
-		data := filepath.Join(t.TempDir(), "x")
-		if err := os.WriteFile(data, []byte("0"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		// Both processes stop immediately after reading zero, before either validates.
-		first := startWorker(t, ctx, socket, data, "increment")
-		second := startWorker(t, ctx, socket, data, "increment")
-		first.release(t)
-		attempts := first.wait(t)
-		second.release(t)
-		attempts += second.wait(t)
-		final, err := os.ReadFile(data)
-		if err != nil || string(final) != "2" || attempts != 3 {
-			t.Fatalf("value %q, attempts %d, err %v", final, attempts, err)
-		}
-		t.Logf("two processes read 0; final value %s, total attempts %d", final, attempts)
+		testConcurrentIncrements(t, ctx, socket)
 	})
 
 	for _, mode := range []string{"fallback", "exclusive"} {
@@ -268,9 +253,28 @@ type worker struct {
 	stderr *bytes.Buffer
 }
 
-func startWorker(t *testing.T, ctx context.Context, socket, data, mode string) *worker {
+func testConcurrentIncrements(t *testing.T, ctx context.Context, socket string, extra ...string) {
+	data := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(data, []byte("0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Both processes stop immediately after reading zero, before either validates.
+	first := startWorker(t, ctx, socket, data, "increment", extra...)
+	second := startWorker(t, ctx, socket, data, "increment", extra...)
+	first.release(t)
+	attempts := first.wait(t)
+	second.release(t)
+	attempts += second.wait(t)
+	final, err := os.ReadFile(data)
+	if err != nil || string(final) != "2" || attempts != 3 {
+		t.Fatalf("value %q, attempts %d, err %v", final, attempts, err)
+	}
+	t.Logf("two processes read 0; final value %s, total attempts %d", final, attempts)
+}
+
+func startWorker(t *testing.T, ctx context.Context, socket, data, mode string, extra ...string) *worker {
 	t.Helper()
-	w := launchWorker(t, ctx, socket, data, mode)
+	w := launchWorker(t, ctx, socket, data, mode, extra...)
 	w.expectRead(t)
 	return w
 }
@@ -369,14 +373,14 @@ func (c command) Execute(ctx occ.Context) (any, error) { return c(ctx) }
 
 func TestRedisWorker(t *testing.T) {
 	socket := os.Getenv("OCC_TEST_SOCKET")
-	if socket == "" {
+	addr := os.Getenv("OCC_TEST_CLUSTER_ADDR")
+	if socket == "" && addr == "" {
 		t.Skip("subprocess helper")
 	}
 	mode := os.Getenv("OCC_TEST_MODE")
-	client := testRedisClient(t, socket)
 	adapter := counterFile{os.Getenv("OCC_TEST_FILE"), mode == "crash"}
 	if action := os.Getenv("OCC_TEST_ACTION"); action != "" {
-		runReader(t, adapter, mode, client, action)
+		runReader(t, adapter, mode, testRedisClient(t, socket), action)
 		return
 	}
 	attempts := 0
@@ -402,7 +406,16 @@ func TestRedisWorker(t *testing.T) {
 	if mode == "fallback" {
 		options.MaxRetries = 0
 	}
-	mgr, err := NewManager(adapter, mode, client, occ.Config{Retry: &options})
+	var mgr occ.Manager
+	var err error
+	cfg := occ.Config{Retry: &options}
+	if addr != "" {
+		client := redis.NewClusterClient(&redis.ClusterOptions{Addrs: []string{addr}})
+		defer client.Close()
+		mgr, err = NewClusterManager(adapter, mode, client, cfg)
+	} else {
+		mgr, err = NewManager(adapter, mode, testRedisClient(t, socket), cfg)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
