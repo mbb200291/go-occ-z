@@ -106,6 +106,13 @@ func runExample(adapter occ.TargetAdapter) (any, error) {
 }
 ```
 
+## Transaction history
+
+Set `occ.Config{History: store}` to archive committed writes in your own
+`occ.HistoryStore`. Use `RunWithResult` to obtain the transaction ID and
+`RestoreBefore` to restore its original values in a new checked transaction.
+See [history and recovery](docs/history.md) for store routing, retries and Redis.
+
 ## Redis coordination (experimental)
 
 Use `occ.NewManager` for goroutines in one process. Use `redisocc.NewManager`

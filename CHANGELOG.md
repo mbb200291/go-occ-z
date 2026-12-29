@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add opt-in transaction history, publication retries and checked
+  `RestoreBefore` for memory and Redis managers. Use keyed `occ.Config`
+  literals when upgrading. Drain pending journals before downgrading.
+  See [transaction history](docs/history.md).
+
 - Add experimental [Redis Cluster coordination](redisocc/README.md#redis-cluster)
   via `redisocc.NewClusterManager`. Each namespace uses a single hash slot.
   Automatic failover and cross-slot transactions remain unsupported.
