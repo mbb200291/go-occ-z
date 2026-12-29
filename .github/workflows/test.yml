@@ -30,11 +30,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y redis-server
+          sudo apt-get install -y redis-server redis-tools
           server=$(command -v redis-server)
           "$server" --version
           echo "OCC_REDIS_BIN=$(dirname "$server")" >> "$GITHUB_ENV"
-      - run: go test -race -count=1 -timeout=5m -coverpkg=./occ/...,./internal/...,./redisocc/... -coverprofile=coverage.out ./...
+          echo "OCC_REDIS_CLUSTER_BIN=$(dirname "$server")" >> "$GITHUB_ENV"
+      - run: go test -v -race -count=1 -timeout=5m -coverpkg=./occ/...,./internal/...,./redisocc/... -coverprofile=coverage.out ./...
       - name: Compile both public packages from a separate module
         run: |
           cd "$(mktemp -d)"
@@ -48,10 +49,11 @@ jobs:
             "github.com/mbb200291/go-occ-z/redisocc"
             "github.com/redis/go-redis/v9"
           )
-          func managers(a occ.TargetAdapter, client *redis.Client) {
+          func managers(a occ.TargetAdapter, client *redis.Client, cluster *redis.ClusterClient) {
             var m occ.Manager
             m, _ = occ.NewManager(a)
             m, _ = redisocc.NewManager(a, "test", client)
+            m, _ = redisocc.NewClusterManager(a, "test", cluster)
             _ = m.Run
             _ = m.RunExclusive
           }

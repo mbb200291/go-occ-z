@@ -126,7 +126,11 @@ if err != nil {
 }
 ```
 
-Use the same Redis primary, database, prefix and target names across services.
+For Redis Cluster, pass a `*redis.ClusterClient` to
+[`redisocc.NewClusterManager(adapter, "occ:vm", client)`](redisocc/README.md#redis-cluster).
+The manager tags all coordination keys for one namespace into one slot.
+Use the same deployment, mode, database, namespace and target names across
+services accessing the same storage. Standalone keys stay unchanged.
 Disable eviction. Give each process its own working directory for undo backups.
 Redis coordinates transactions while the adapter stores the actual data.
 

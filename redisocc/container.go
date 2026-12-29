@@ -1,4 +1,4 @@
-// Package redisocc implements the OCC transaction container for one Redis primary.
+// Package redisocc coordinates OCC transactions on standalone Redis or one Redis Cluster slot.
 package redisocc
 
 import (
@@ -18,6 +18,7 @@ import (
 var script string
 
 // A lost reply can mean Redis already changed the transaction state.
+// NoRetry suppresses transport retries without suppressing MOVED/ASK redirects.
 type evalCmd struct{ *redis.Cmd }
 
 func (*evalCmd) NoRetry() bool { return true }
@@ -27,22 +28,36 @@ type redisClient interface {
 }
 
 type container struct {
-	prefix string
-	client redisClient
+	prefix    string
+	client    redisClient
+	clustered bool
 }
 
 func newContainer(prefix string, client redisClient) *container {
 	return &container{prefix: prefix, client: client}
 }
 
+func newClusterContainer(namespace string, client redisClient) *container {
+	return &container{prefix: "{" + namespace + "}", client: client, clustered: true}
+}
+
 func (c *container) call(op, id string, args ...string) ([]string, error) {
 	p := c.prefix
-	keys := []string{p + ":clock", p + ":ongoing", p + ":previous", p + ":exclusive", p + ":txn:" + id}
+	var txnKey, txnPrefix string
+	if c.clustered {
+		// An empty prefix selects fields in a shared hash. The script never
+		// needs to construct a key for another writer in Cluster mode.
+		txnKey = p + ":txns"
+	} else {
+		txnPrefix = p + ":txn:"
+		txnKey = txnPrefix + id
+	}
+	keys := []string{p + ":clock", p + ":ongoing", p + ":previous", p + ":exclusive", txnKey}
 	argv := []any{"EVAL", script, len(keys)}
 	for _, key := range keys {
 		argv = append(argv, key)
 	}
-	argv = append(argv, op, id)
+	argv = append(argv, op, id, txnPrefix)
 	for _, arg := range args {
 		argv = append(argv, arg)
 	}
@@ -102,7 +117,7 @@ func (c *container) Register(id string, reads, writes core.Set) (uint64, bool, e
 	if err != nil {
 		return 0, false, err
 	}
-	reply, err := c.call("register", id, c.prefix+":txn:", readSet, writeSet)
+	reply, err := c.call("register", id, readSet, writeSet)
 	if err != nil {
 		return 0, false, err
 	}
