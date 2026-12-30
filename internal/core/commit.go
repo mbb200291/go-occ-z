@@ -240,6 +240,9 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 	defer wrapStoragePanic("commit")
 	bfh := NewBackupFileHandler(txn.GetID())
 	changes, err := bfh.prepareChanges(txn, adpt)
+	if history, ok := txn.(*HistoryTransaction); ok && err == nil && len(changes) > 0 {
+		err = history.archive(bfh.path())
+	}
 	if err != nil {
 		// No target has changed. Discard the partial backup before accepting more work.
 		if cleanupErr := bfh.RemoveBackups(); cleanupErr != nil {

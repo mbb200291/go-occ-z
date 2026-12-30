@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in before-image history and `RestoreBefore` for memory and Redis managers.
+  Use keyed `occ.Config` literals. Store failures block target changes.
+  See [transaction history](docs/history.md).
+
 - Add experimental [Redis Cluster coordination](redisocc/README.md#redis-cluster)
   via `redisocc.NewClusterManager`. Each namespace uses a single hash slot.
   Automatic failover and cross-slot transactions remain unsupported.

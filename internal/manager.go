@@ -14,6 +14,14 @@ var ErrRecoveryRequired = errors.New("occ: restart required for recovery")
 var ErrIniManager = errors.New("occ: create occ manager failed")
 var ErrIniTxn = errors.New("occ: init transaction failed")
 
+type Result struct {
+	TxnID    string
+	Outcomes []any
+	// HistoryRecorded means Write acknowledged the before image.
+	// Always check the transaction error before recording a successful ID.
+	HistoryRecorded bool
+}
+
 type Manager struct {
 	recoveryRequired atomic.Bool
 	RunMu            sync.RWMutex
@@ -21,6 +29,7 @@ type Manager struct {
 	RetryOptions     core.RetryOptions
 	coordinator      core.Coordinator
 	Adapter          core.TargetAdapter
+	history          core.HistoryStore
 }
 
 func NewManager(adpt core.TargetAdapter, coord core.Coordinator, configs ...Config) (mgr *Manager, err error) {
@@ -53,7 +62,10 @@ func NewManager(adpt core.TargetAdapter, coord core.Coordinator, configs ...Conf
 		coordinator:  coord,
 		Adapter:      adpt,
 	}
-	if err := manager.recovery(); err != nil {
+	if len(configs) > 0 && configs[0].History != nil {
+		manager.history = configs[0].History
+	}
+	if err := core.Recovery(manager.Adapter); err != nil {
 		return nil, fmt.Errorf("%w: recovery: %w", ErrIniManager, err)
 	}
 	processLock = lock
@@ -61,38 +73,50 @@ func NewManager(adpt core.TargetAdapter, coord core.Coordinator, configs ...Conf
 }
 
 func (mgr *Manager) Run(cmds []core.Command) ([]any, error) {
-	outcomes, err := func() ([]any, error) {
-		mgr.RunMu.RLock()
-		defer mgr.RunMu.RUnlock()
-		return mgr.run(cmds)
-	}()
-	// retry execution under exclusive lock to rescue starving transaction
-	if err == core.ErrConflict {
-		return mgr.RunExclusive(cmds)
-	}
-	return outcomes, err
+	r, err := mgr.RunWithResult(cmds)
+	return r.Outcomes, err
 }
 
-// RunExclusive waits for active Run calls and excludes other transactions.
 func (mgr *Manager) RunExclusive(cmds []core.Command) ([]any, error) {
+	r, err := mgr.RunExclusiveWithResult(cmds)
+	return r.Outcomes, err
+}
+
+func (mgr *Manager) RestoreBefore(id string) (Result, error) {
+	cmd, err := core.LoadRestore(mgr.history, mgr.Adapter, id)
+	if err != nil {
+		return Result{}, err
+	}
+	return mgr.RunWithResult([]core.Command{cmd})
+}
+
+func (mgr *Manager) RunWithResult(cmds []core.Command) (Result, error) {
+	result, err := func() (Result, error) {
+		mgr.RunMu.RLock()
+		defer mgr.RunMu.RUnlock()
+		var r Result
+		err := core.RetryProcess(mgr.RetryOptions, func() error {
+			var err error
+			r, err = mgr.runOnce(cmds, false)
+			return err
+		})
+		return r, err
+	}()
+	if err == core.ErrConflict {
+		return mgr.RunExclusiveWithResult(cmds)
+	}
+	return result, err
+}
+
+func (mgr *Manager) RunExclusiveWithResult(cmds []core.Command) (Result, error) {
 	mgr.RunMu.Lock()
 	defer mgr.RunMu.Unlock()
 	return mgr.runOnce(cmds, true)
 }
 
-func (mgr *Manager) run(cmds []core.Command) ([]any, error) {
-	var outcomes []any
-	err := core.RetryProcess(mgr.RetryOptions, func() error {
-		var err error
-		outcomes, err = mgr.runOnce(cmds, false)
-		return err
-	})
-	return outcomes, err
-}
-
-func (mgr *Manager) runOnce(cmds []core.Command, exclusive bool) ([]any, error) {
+func (mgr *Manager) runOnce(cmds []core.Command, exclusive bool) (Result, error) {
 	if mgr.recoveryRequired.Load() {
-		return nil, ErrRecoveryRequired
+		return Result{}, ErrRecoveryRequired
 	}
 	defer func() {
 		if value := recover(); value != nil {
@@ -107,11 +131,14 @@ func (mgr *Manager) runOnce(cmds []core.Command, exclusive bool) ([]any, error) 
 	ctx := NewOccContext(mgr.Adapter)
 	txn, err := NewOccTransaction(cmds, ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrIniTxn, err)
+		return Result{}, fmt.Errorf("%w: %w", ErrIniTxn, err)
 	}
-	return core.Process(txn, ctx, mgr.Adapter, cmds, mgr.coordinator, exclusive)
-}
-
-func (mgr *Manager) recovery() error {
-	return core.Recovery(mgr.Adapter)
+	var attempt core.Transaction = txn
+	var journal *core.HistoryTransaction
+	if mgr.history != nil {
+		journal = &core.HistoryTransaction{Transaction: txn, Store: mgr.history}
+		attempt = journal
+	}
+	outcomes, err := core.Process(attempt, ctx, mgr.Adapter, cmds, mgr.coordinator, exclusive)
+	return Result{TxnID: txn.GetID(), Outcomes: outcomes, HistoryRecorded: journal != nil && journal.Recorded}, err
 }

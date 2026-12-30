@@ -106,6 +106,13 @@ func runExample(adapter occ.TargetAdapter) (any, error) {
 }
 ```
 
+## Transaction history
+
+Set `occ.Config{History: store}` to archive the undo journal before changing
+targets. Use `RunWithResult` to obtain the transaction ID. Only call
+`RestoreBefore` with confirmed successful IDs. Restoring overwrites later edits.
+See [transaction history](docs/history.md) for store routing and Redis.
+
 ## Redis coordination (experimental)
 
 Use `occ.NewManager` for goroutines in one process. Use `redisocc.NewManager`

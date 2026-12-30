@@ -125,6 +125,7 @@ func TestRedisCluster(t *testing.T) {
 	defer cancel()
 	client := redis.NewClusterClient(&redis.ClusterOptions{Addrs: addrs})
 	defer client.Close()
+	t.Run("shared history", func(t *testing.T) { testSharedHistory(t, ctx, "", addrs[0]) })
 	t.Run("shared hash and namespace isolation", func(t *testing.T) {
 		c := newClusterContainer("occ:vm", client)
 		other := newClusterContainer("occ:order", client)

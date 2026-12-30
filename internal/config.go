@@ -10,6 +10,9 @@ import (
 type Config struct {
 	// Retry replaces all retry defaults when non-nil.
 	Retry *core.RetryOptions
+	// History optionally archives the synced backup before any target changes. Use the same
+	// durable store across restarts and services sharing a dataset.
+	History core.HistoryStore
 }
 
 func resolveConfig(configs []Config) (core.RetryOptions, error) {

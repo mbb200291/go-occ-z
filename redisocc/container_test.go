@@ -55,6 +55,7 @@ func TestAcrossProcesses(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
+	t.Run("shared history", func(t *testing.T) { testSharedHistory(t, ctx, socket, "") })
 	t.Run("release", func(t *testing.T) {
 		testRelease(t, ctx, socket, client)
 	})
@@ -409,6 +410,9 @@ func TestRedisWorker(t *testing.T) {
 	var mgr occ.Manager
 	var err error
 	cfg := occ.Config{Retry: &options}
+	if mode == "history" {
+		cfg.History = archiveDir(os.Getenv("OCC_TEST_HISTORY"))
+	}
 	if addr != "" {
 		client := redis.NewClusterClient(&redis.ClusterOptions{Addrs: []string{addr}})
 		defer client.Close()
@@ -418,6 +422,10 @@ func TestRedisWorker(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+	if mode == "history" {
+		runHistoryWorker(t, mgr)
+		return
 	}
 	if mode == "exclusive" {
 		_, err = mgr.RunExclusive(cmds)
