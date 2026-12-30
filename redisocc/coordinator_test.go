@@ -81,7 +81,7 @@ func TestLostReply(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := core.Process(txn, ctx, a, cmds, &coordinator{store: store}, false)
+			out, _, err := core.Process(txn, ctx, a, nil, cmds, &coordinator{store: store}, false)
 			if !errors.Is(err, lost) || out != nil {
 				t.Fatalf("out=%v err=%v", out, err)
 			}
@@ -127,7 +127,7 @@ func TestSharedCoordinator(t *testing.T) {
 			t.Parallel()
 			ctx := imp.NewOccContext(nil)
 			txn := &namedAttempt{OccTransaction: &imp.OccTransaction{}, id: id}
-			_, err := core.Process(txn, ctx, nil, nil, c, false)
+			_, _, err := core.Process(txn, ctx, nil, nil, nil, c, false)
 			if id == "failed" && !errors.Is(err, rejected) || id == "success" && err != nil {
 				t.Fatalf("%s: %v", id, err)
 			}

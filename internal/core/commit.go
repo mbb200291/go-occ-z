@@ -236,22 +236,24 @@ func (bfh *BackupFileHandler) prepareChanges(txn Transaction, adpt TargetAdapter
 var errNeedsRollback = errors.New("commit failed after writes began")
 
 // Commit persists all backups before applying the first change.
-func Commit(txn Transaction, adpt TargetAdapter) error {
+// recorded tracks archive success independently of later target failures.
+func Commit(txn Transaction, adpt TargetAdapter, history HistoryStore) (recorded bool, err error) {
 	defer wrapStoragePanic("commit")
 	bfh := NewBackupFileHandler(txn.GetID())
 	changes, err := bfh.prepareChanges(txn, adpt)
-	if history, ok := txn.(*HistoryTransaction); ok && err == nil && len(changes) > 0 {
-		err = history.archive(bfh.path())
+	if history != nil && err == nil && len(changes) > 0 {
+		err = archive(history, txn, bfh.path())
+		recorded = err == nil
 	}
 	if err != nil {
 		// No target has changed. Discard the partial backup before accepting more work.
 		if cleanupErr := bfh.RemoveBackups(); cleanupErr != nil {
-			return errors.Join(err, fmt.Errorf("%w: %w", ErrBackupCleanup, cleanupErr))
+			return recorded, errors.Join(err, fmt.Errorf("%w: %w", ErrBackupCleanup, cleanupErr))
 		}
-		return err
+		return recorded, err
 	}
 	if len(changes) == 0 {
-		return nil
+		return recorded, nil
 	}
 	for _, change := range changes {
 		if change.exists {
@@ -260,35 +262,35 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 			err = adpt.Delete(change.target)
 		}
 		if err != nil {
-			return fmt.Errorf("%w: %w", errNeedsRollback, err)
+			return recorded, fmt.Errorf("%w: %w", errNeedsRollback, err)
 		}
 	}
 	if err := bfh.RemoveBackups(); err != nil {
 		if errors.Is(err, errBackupRemovalSync) {
-			return fmt.Errorf("%w: %w", ErrCommitUncertain, err)
+			return recorded, fmt.Errorf("%w: %w", ErrCommitUncertain, err)
 		}
-		return fmt.Errorf("%w: %w", errNeedsRollback, err)
+		return recorded, fmt.Errorf("%w: %w", errNeedsRollback, err)
 	}
-	return nil
+	return recorded, nil
 }
 
 // commitWithRollback restores the backup on a recoverable commit failure.
-func commitWithRollback(txn Transaction, adpt TargetAdapter) error {
-	err := Commit(txn, adpt)
+func commitWithRollback(txn Transaction, adpt TargetAdapter, history HistoryStore) (recorded bool, err error) {
+	recorded, err = Commit(txn, adpt, history)
 	if err == nil {
-		return nil
+		return recorded, nil
 	}
 	err = fmt.Errorf("%w : %w", ErrCommit, err)
 	if !errors.Is(err, errNeedsRollback) {
 		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrBackupCleanup) {
 			panic(err)
 		}
-		return err
+		return recorded, err
 	}
 	if rollbackErr := Withdraw(txn.GetID(), adpt); rollbackErr != nil {
 		panic(errors.Join(ErrCommit, fmt.Errorf("%w: %w", ErrRollback, rollbackErr), err))
 	}
-	return err
+	return recorded, err
 }
 
 // Withdraw restores targets from backup entries.

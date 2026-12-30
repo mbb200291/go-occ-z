@@ -73,7 +73,7 @@ func TestHistoryRestore(t *testing.T) {
 	// Restore explicitly overwrites later edits. Its own backup captures them.
 	after["b"] = 5
 	a.failAt = a.writes + 2
-	if _, err = m.RestoreBefore(r.TxnID); !errors.Is(err, ErrCommit) || !maps.Equal(a.values, after) || len(s.data) != 2 {
+	if failed, err := m.RestoreBefore(r.TxnID); !errors.Is(err, ErrCommit) || !failed.HistoryRecorded || !maps.Equal(a.values, after) || len(s.data) != 2 {
 		t.Fatal(err, a.values)
 	}
 	undo, err := m.RestoreBefore(r.TxnID)
