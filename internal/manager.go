@@ -133,6 +133,12 @@ func (mgr *Manager) runOnce(cmds []core.Command, exclusive bool) (Result, error)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %w", ErrIniTxn, err)
 	}
-	outcomes, recorded, err := core.Process(txn, ctx, mgr.Adapter, mgr.history, cmds, mgr.coordinator, exclusive)
-	return Result{TxnID: txn.GetID(), Outcomes: outcomes, HistoryRecorded: recorded}, err
+	var attempt core.Transaction = txn
+	var journal *core.HistoryTransaction
+	if mgr.history != nil {
+		journal = &core.HistoryTransaction{Transaction: txn, Store: mgr.history}
+		attempt = journal
+	}
+	outcomes, err := core.Process(attempt, ctx, mgr.Adapter, cmds, mgr.coordinator, exclusive)
+	return Result{TxnID: txn.GetID(), Outcomes: outcomes, HistoryRecorded: journal != nil && journal.Recorded}, err
 }

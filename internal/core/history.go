@@ -30,6 +30,12 @@ type HistoryStore interface {
 	Delete(string) error
 }
 
+type HistoryTransaction struct {
+	Transaction
+	Store    HistoryStore
+	Recorded bool
+}
+
 func targetNames(s Set) []string {
 	keys := make([]string, 0, s.Size())
 	for k := range s.All() {
@@ -40,20 +46,21 @@ func targetNames(s Set) []string {
 }
 
 // archive runs after backup sync, before the first target write or delete.
-func archive(store HistoryStore, txn Transaction, path string) error {
+func (t *HistoryTransaction) archive(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	info := TransactionInfo{ID: txn.GetID(), ReadSet: targetNames(txn.GetReadSet()), WriteSet: targetNames(txn.GetWriteSet())}
+	info := TransactionInfo{ID: t.GetID(), ReadSet: targetNames(t.GetReadSet()), WriteSet: targetNames(t.GetWriteSet())}
 	r := bufio.NewReader(f)
-	if err = store.Write(info, r); err != nil {
+	if err = t.Store.Write(info, r); err != nil {
 		return fmt.Errorf("save history %s: %w", info.ID, err)
 	}
 	if _, err = r.Peek(1); err != io.EOF {
 		return fmt.Errorf("history %s: incomplete read: %w", info.ID, errors.Join(io.ErrUnexpectedEOF, err))
 	}
+	t.Recorded = true
 	return nil
 }
 

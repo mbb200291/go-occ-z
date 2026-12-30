@@ -47,10 +47,10 @@ type Coordinator interface {
 	Leave(txn Transaction, validated bool) error // Clean up without discarding a validated writer.
 }
 
-func Process(txn Transaction, ctx Context, adpt TargetAdapter, history HistoryStore, cmds []Command, coord Coordinator, exclusive bool) (outcomes []any, recorded bool, err error) {
+func Process(txn Transaction, ctx Context, adpt TargetAdapter, cmds []Command, coord Coordinator, exclusive bool) (outcomes []any, err error) {
 	txn.SetWriteTime(math.MaxInt64)
 	if err := coord.Begin(txn, exclusive); err != nil {
-		return nil, recorded, err
+		return nil, err
 	}
 	validated := false
 	defer func() {
@@ -62,24 +62,24 @@ func Process(txn Transaction, ctx Context, adpt TargetAdapter, history HistorySt
 
 	outcomes, err = Execute(ctx, cmds)
 	if err != nil {
-		return nil, recorded, fmt.Errorf("%w : %w", ErrExecute, err)
+		return nil, fmt.Errorf("%w : %w", ErrExecute, err)
 	}
 	if err := coord.Validate(txn); err != nil {
-		return nil, recorded, err
+		return nil, err
 	}
 	validated = true
 
 	if txn.GetWriteSet().Size() > 0 {
-		recorded, err = commitWithRollback(txn, adpt, history)
+		err = commitWithRollback(txn, adpt)
 	}
 	// The dirty interval includes rollback. A storage panic skips Finish.
 	if finishErr := coord.Finish(txn); finishErr != nil {
-		return nil, recorded, errors.Join(err, finishErr)
+		return nil, errors.Join(err, finishErr)
 	}
 	if err != nil {
-		return nil, recorded, err
+		return nil, err
 	}
-	return outcomes, recorded, nil
+	return outcomes, nil
 }
 
 type Set interface {

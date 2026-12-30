@@ -65,7 +65,7 @@ func TestRecoveryAfterPartialCommit(t *testing.T) {
 	writeErr := errors.New("write failed after mutating target")
 	data := maps.Clone(original)
 
-	if _, err := Commit(txn, recoveryAdapter{data: data, writeErr: writeErr}, nil); !errors.Is(err, writeErr) || !errors.Is(err, errNeedsRollback) {
+	if err := Commit(txn, recoveryAdapter{data: data, writeErr: writeErr}); !errors.Is(err, writeErr) || !errors.Is(err, errNeedsRollback) {
 		t.Fatalf("Commit error = %v, want %v", err, writeErr)
 	}
 	partial := map[string]string{"created": "new", "updated": "new", "failed": "new", "unrelated": "keep"}
@@ -152,7 +152,7 @@ func TestBackupFailurePrecedesMutations(t *testing.T) {
 	t.Chdir(t.TempDir())
 	injected := errors.New("cannot back up last target")
 	a := &batchProbe{recoveryAdapter: recoveryAdapter{data: map[string]string{"updated": "old", "deleted": "old"}}, failRead: injected}
-	if _, err := commitWithRollback(recoveryTxn{}, a, nil); !errors.Is(err, injected) {
+	if err := commitWithRollback(recoveryTxn{}, a); !errors.Is(err, injected) {
 		t.Fatal(err)
 	}
 	if len(a.mutations) != 0 {

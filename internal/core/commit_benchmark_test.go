@@ -79,7 +79,7 @@ func BenchmarkCommitBackup(b *testing.B) {
 					}
 					for b.Loop() {
 						if useBackup {
-							if _, err := Commit(txn, adapter, nil); err != nil {
+							if err := Commit(txn, adapter); err != nil {
 								b.Fatal(err)
 							}
 						} else {
