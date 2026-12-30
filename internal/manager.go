@@ -22,8 +22,6 @@ type Manager struct {
 	coordinator      core.Coordinator
 	Adapter          core.TargetAdapter
 	history          core.HistoryStore
-	pendingMu        sync.Mutex
-	pending          map[string]bool // true when available, false during a retry
 }
 
 func NewManager(adpt core.TargetAdapter, coord core.Coordinator, configs ...Config) (mgr *Manager, err error) {
@@ -58,17 +56,9 @@ func NewManager(adpt core.TargetAdapter, coord core.Coordinator, configs ...Conf
 	}
 	if len(configs) > 0 && configs[0].History != nil {
 		manager.history = configs[0].History
-		manager.pending = make(map[string]bool)
 	}
-	if err := core.RecoverDirectory(manager.Adapter, manager.pending); err != nil {
+	if err := core.Recovery(manager.Adapter); err != nil {
 		return nil, fmt.Errorf("%w: recovery: %w", ErrIniManager, err)
-	}
-	// An unavailable archive must not replay a committed transaction.
-	// Failed publications remain visible via PendingHistory.
-	for id := range manager.pending {
-		if pending, _ := core.Publish(manager.history, id); !pending {
-			delete(manager.pending, id)
-		}
 	}
 	processLock = lock
 	return &manager, nil
@@ -99,16 +89,13 @@ func (mgr *Manager) RunWithResult(cmds []core.Command) (Result, error) {
 	if err == core.ErrConflict {
 		return mgr.RunExclusiveWithResult(cmds)
 	}
-	return mgr.publish(result), err
+	return result, err
 }
 
 func (mgr *Manager) RunExclusiveWithResult(cmds []core.Command) (Result, error) {
-	result, err := func() (Result, error) {
-		mgr.RunMu.Lock()
-		defer mgr.RunMu.Unlock()
-		return mgr.runOnce(cmds, true)
-	}()
-	return mgr.publish(result), err
+	mgr.RunMu.Lock()
+	defer mgr.RunMu.Unlock()
+	return mgr.runOnce(cmds, true)
 }
 
 func (mgr *Manager) runOnce(cmds []core.Command, exclusive bool) (Result, error) {
@@ -133,9 +120,9 @@ func (mgr *Manager) runOnce(cmds []core.Command, exclusive bool) (Result, error)
 	var attempt core.Transaction = txn
 	var journal *core.HistoryTransaction
 	if mgr.history != nil {
-		journal = &core.HistoryTransaction{Transaction: txn}
+		journal = &core.HistoryTransaction{Transaction: txn, Store: mgr.history}
 		attempt = journal
 	}
 	outcomes, err := core.Process(attempt, ctx, mgr.Adapter, cmds, mgr.coordinator, exclusive)
-	return Result{TxnID: txn.GetID(), Outcomes: outcomes, HistoryRecorded: journal != nil && journal.Committed}, err
+	return Result{TxnID: txn.GetID(), Outcomes: outcomes, HistoryRecorded: journal != nil && journal.Recorded}, err
 }

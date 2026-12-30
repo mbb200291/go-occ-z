@@ -148,14 +148,6 @@ func (bfh *BackupFileHandler) LoadBackups() iter.Seq2[BackupEntry, error] {
 				yield(BackupEntry{}, err)
 				return
 			}
-			if isFooter(line) {
-				// A crash can leave a sealed but not yet renamed undo file.
-				var end footer
-				if _, tail := reader.Peek(1); tail != io.EOF || json.Unmarshal(line, &end) != nil || len(end.HistoryV1) == 0 || len(end.Sum) != 32 {
-					yield(BackupEntry{}, ErrHistoryCorrupt)
-				}
-				return
-			}
 			entry, err := decodeBackupEntry(line)
 			if err != nil {
 				yield(BackupEntry{}, fmt.Errorf("decode backup entry: %w", err))
@@ -248,6 +240,9 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 	defer wrapStoragePanic("commit")
 	bfh := NewBackupFileHandler(txn.GetID())
 	changes, err := bfh.prepareChanges(txn, adpt)
+	if history, ok := txn.(*HistoryTransaction); ok && err == nil && len(changes) > 0 {
+		err = history.archive(bfh.path())
+	}
 	if err != nil {
 		// No target has changed. Discard the partial backup before accepting more work.
 		if cleanupErr := bfh.RemoveBackups(); cleanupErr != nil {
@@ -267,15 +262,6 @@ func Commit(txn Transaction, adpt TargetAdapter) error {
 		if err != nil {
 			return fmt.Errorf("%w: %w", errNeedsRollback, err)
 		}
-	}
-	if history, ok := txn.(*HistoryTransaction); ok {
-		if err := bfh.seal(history, adpt, changes); err != nil {
-			if errors.Is(err, ErrCommitUncertain) {
-				return err
-			}
-			return errors.Join(errNeedsRollback, err)
-		}
-		return nil
 	}
 	if err := bfh.RemoveBackups(); err != nil {
 		if errors.Is(err, errBackupRemovalSync) {
@@ -354,12 +340,6 @@ type TargetAdapter interface {
 
 // Recovery restores transactions whose backup files are still present.
 func Recovery(adpt TargetAdapter) error {
-	return RecoverDirectory(adpt, nil)
-}
-
-// RecoverDirectory keeps committed journals out of rollback. Collect them
-// for publication only after startup recovery of all undo files succeeds.
-func RecoverDirectory(adpt TargetAdapter, pending map[string]bool) error {
 	entries, err := os.ReadDir(".occ")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -369,18 +349,7 @@ func RecoverDirectory(adpt TargetAdapter, pending map[string]bool) error {
 	}
 	var errs []error
 	for _, entry := range entries {
-		if id, ok := strings.CutSuffix(entry.Name(), committedSuffix); ok {
-			if pending == nil || !entry.Type().IsRegular() || !validHistoryID(id) {
-				return fmt.Errorf("invalid committed journal or missing HistoryStore: %q", entry.Name())
-			}
-			if _, err := os.Lstat(NewBackupFileHandler(id).path()); !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("ambiguous journal state for %q", id)
-			}
-			pending[id] = true
-		}
-	}
-	for _, entry := range entries {
-		if entry.Name() == ".occ.lock" || strings.HasSuffix(entry.Name(), committedSuffix) {
+		if entry.Name() == ".occ.lock" {
 			continue
 		}
 		txnId, ok := strings.CutSuffix(entry.Name(), backupSuffix)

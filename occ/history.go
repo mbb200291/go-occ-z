@@ -18,7 +18,6 @@ type Result = imp.Result
 
 var (
 	ErrHistoryCorrupt  = core.ErrHistoryCorrupt
-	ErrHistoryChanged  = core.ErrHistoryChanged
 	ErrHistoryDisabled = core.ErrHistoryDisabled
 )
 
@@ -28,9 +27,8 @@ type HistoryManager interface {
 	Manager
 	RunWithResult([]Command) (Result, error)
 	RunExclusiveWithResult([]Command) (Result, error)
+	// RestoreBefore overwrites later edits. Supply only a confirmed successful transaction ID.
 	RestoreBefore(txnID string) (Result, error)
-	PendingHistory() []string
-	RetryHistory() error
 }
 
 var _ HistoryManager = (*occManager)(nil)
@@ -42,5 +40,3 @@ func (m *occManager) RunExclusiveWithResult(cmds []Command) (Result, error) {
 	return m.manager.RunExclusiveWithResult(cmds)
 }
 func (m *occManager) RestoreBefore(id string) (Result, error) { return m.manager.RestoreBefore(id) }
-func (m *occManager) PendingHistory() []string                { return m.manager.PendingHistory() }
-func (m *occManager) RetryHistory() error                     { return m.manager.RetryHistory() }

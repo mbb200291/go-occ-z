@@ -108,10 +108,10 @@ func runExample(adapter occ.TargetAdapter) (any, error) {
 
 ## Transaction history
 
-Set `occ.Config{History: store}` to archive committed writes in your own
-`occ.HistoryStore`. Use `RunWithResult` to obtain the transaction ID and
-`RestoreBefore` to restore its original values in a new checked transaction.
-See [history and recovery](docs/history.md) for store routing, retries and Redis.
+Set `occ.Config{History: store}` to archive the undo journal before changing
+targets. Use `RunWithResult` to obtain the transaction ID. Only call
+`RestoreBefore` with confirmed successful IDs. Restoring overwrites later edits.
+See [transaction history](docs/history.md) for store routing and Redis.
 
 ## Redis coordination (experimental)
 

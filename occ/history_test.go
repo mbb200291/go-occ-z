@@ -7,9 +7,8 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"sync/atomic"
+
 	"testing"
-	"time"
 )
 
 type archive struct {
@@ -67,16 +66,14 @@ func TestHistoryRestore(t *testing.T) {
 		c.SetData("b", 4)
 		return nil, c.DeleteData("c")
 	})})
-	if err != nil || r.HistoryErr != nil || !maps.Equal(a.values, after) || len(s.data) != 1 {
+	if err != nil || !r.HistoryRecorded || !maps.Equal(a.values, after) || len(s.data) != 1 {
 		t.Fatal(r, err, a.values)
 	}
 	a.values["b"] = 5
-	if _, err = m.RestoreBefore(r.TxnID); !errors.Is(err, ErrHistoryChanged) || a.values["a"] != 1 || len(a.values) != 2 {
-		t.Fatal(err, a.values)
-	}
-	a.values["b"] = 4
+	// Restore explicitly overwrites later edits. Its own backup captures them.
+	after["b"] = 5
 	a.failAt = a.writes + 2
-	if _, err = m.RestoreBefore(r.TxnID); !errors.Is(err, ErrCommit) || !maps.Equal(a.values, after) || len(s.data) != 1 {
+	if _, err = m.RestoreBefore(r.TxnID); !errors.Is(err, ErrCommit) || !maps.Equal(a.values, after) || len(s.data) != 2 {
 		t.Fatal(err, a.values)
 	}
 	undo, err := m.RestoreBefore(r.TxnID)
@@ -88,36 +85,34 @@ func TestHistoryRestore(t *testing.T) {
 	}
 }
 
-func TestHistoryRestart(t *testing.T) {
+func TestHistoryRequiredBeforeWrites(t *testing.T) {
 	t.Chdir(t.TempDir())
-	a := &memoryAdapter{values: map[string]int{"x": 1}}
+	a := &memoryAdapter{values: map[string]int{"x": 1, "y": 3}}
 	s := &archive{fail: true}
 	m := openHistory(t, a, s)
-	r, err := m.RunExclusiveWithResult([]Command{increment("x")})
-	if err != nil || r.HistoryErr == nil || len(s.calls) != 1 {
-		t.Fatal(r, err)
+	cmds := []Command{increment("x"), commandFunc(func(c Context) (any, error) { return nil, c.DeleteData("y") })}
+	r, err := m.RunExclusiveWithResult(cmds)
+	if !errors.Is(err, ErrCommit) || r.HistoryRecorded || a.writes != 0 || a.values["y"] != 3 || len(s.calls) != 1 {
+		t.Fatal(err, r, a.values, s.calls)
 	}
-	path := ".occ/" + r.TxnID + ".committed"
-	if _, err = os.Stat(path); err != nil {
+	if _, err = os.Stat(".occ/" + r.TxnID + ".jsonl"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if err = m.manager.Lock.Close(); err != nil {
-		t.Fatal(err)
+	info := s.calls[0]
+	if info.ID != r.TxnID || !slices.Equal(info.ReadSet, []string{"x"}) || !slices.Equal(info.WriteSet, []string{"x", "y"}) {
+		t.Fatal(info)
 	}
 	s.fail = false
-	openHistory(t, a, s)
-	if a.values["x"] != 2 || a.writes != 1 || len(s.calls) != 2 || s.calls[1].ID != r.TxnID || !slices.Equal(s.calls[1].ReadSet, []string{"x"}) || !slices.Equal(s.calls[1].WriteSet, []string{"x"}) {
-		t.Fatal(a.values, s.calls)
-	}
-	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
+	next, err := m.RunWithResult(cmds)
+	if err != nil || !next.HistoryRecorded || len(s.data) != 2 || a.writes != 1 || next.TxnID == r.TxnID {
+		t.Fatal(err, next, a.values)
 	}
 }
 
-func TestHistoryRetryAndIntegrity(t *testing.T) {
+func TestHistoryRawJSONL(t *testing.T) {
 	t.Chdir(t.TempDir())
 	a := &memoryAdapter{values: map[string]int{"x": 1}}
-	s := &archive{fail: true}
+	s := &archive{}
 	m := openHistory(t, a, s)
 	for _, cmd := range []Command{readValue("x"), commandFunc(func(c Context) (any, error) { return nil, c.DeleteData("missing") })} {
 		if r, err := m.RunWithResult([]Command{cmd}); err != nil || r.HistoryRecorded || len(s.calls) != 0 {
@@ -125,18 +120,14 @@ func TestHistoryRetryAndIntegrity(t *testing.T) {
 		}
 	}
 	r, err := m.RunWithResult([]Command{increment("x")})
-	if err != nil || r.HistoryErr == nil || !slices.Equal(m.PendingHistory(), []string{r.TxnID}) {
-		t.Fatal(r, err)
-	}
-	if err = m.RetryHistory(); err == nil {
-		t.Fatal("expected lost reply")
-	}
-	s.fail = false
-	if err = m.RetryHistory(); err != nil || len(m.PendingHistory()) != 0 || a.writes != 1 || len(s.calls) != 3 {
-		t.Fatal(err, a.writes, s.calls)
+	if err != nil {
+		t.Fatal(err)
 	}
 	b := s.data[r.TxnID]
-	for _, bad := range [][]byte{b[:len(b)-1], append(bytes.Clone(b), '!'), bytes.Replace(b, []byte("MQ=="), []byte("Mg=="), 1)} {
+	if string(b) != "{\"TargetBytes\":\"eA==\",\"Exist\":true,\"Content\":\"MQ==\"}\n" {
+		t.Fatalf("unexpected journal: %s", b)
+	}
+	for _, bad := range [][]byte{nil, b[:len(b)-1], append(bytes.Clone(b), '!'), append(bytes.Clone(b), b...)} {
 		s.data[r.TxnID] = bad
 		if _, err = m.RestoreBefore(r.TxnID); !errors.Is(err, ErrHistoryCorrupt) || a.writes != 1 {
 			t.Fatal(err, a.writes)
@@ -144,94 +135,20 @@ func TestHistoryRetryAndIntegrity(t *testing.T) {
 	}
 }
 
-func TestHistoryBeforeRenameRecovery(t *testing.T) {
+type partialStore struct{ archive }
+
+func (*partialStore) Write(TransactionInfo, io.Reader) error { return nil }
+
+func TestHistoryIncompleteConsumption(t *testing.T) {
 	t.Chdir(t.TempDir())
 	a := &memoryAdapter{values: map[string]int{"x": 1}}
-	s := &archive{}
-	m := openHistory(t, a, s)
-	r, err := m.RunWithResult([]Command{increment("x")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = m.manager.Lock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// Recreate the journal as it existed just before rename, footer included.
-	if err = os.WriteFile(".occ/"+r.TxnID+".jsonl", s.data[r.TxnID], 0600); err != nil {
-		t.Fatal(err)
-	}
-	openHistory(t, a, s)
-	if a.values["x"] != 1 || len(s.calls) != 1 {
-		t.Fatal(a.values, s.calls)
-	}
-}
-
-type pauseRead struct {
-	*memoryAdapter
-	pause        atomic.Bool
-	read, resume chan struct{}
-}
-
-func (a *pauseRead) Read(key string) (any, bool, error) {
-	v, ok, err := a.memoryAdapter.Read(key)
-	if a.pause.Swap(false) {
-		close(a.read)
-		<-a.resume
-	}
-	return v, ok, err
-}
-
-func TestHistoryRestoreRechecksAfterConflict(t *testing.T) {
-	t.Chdir(t.TempDir())
-	a := &pauseRead{memoryAdapter: &memoryAdapter{values: map[string]int{"x": 0}}, read: make(chan struct{}), resume: make(chan struct{})}
-	s := &archive{}
-	m, err := NewManager(a, Config{History: s})
+	m, err := NewManager(a, Config{History: &partialStore{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.manager.Lock.Close()
-	r, err := m.RunWithResult([]Command{increment("x")})
-	if err != nil || r.HistoryErr != nil {
-		t.Fatal(r, err)
-	}
-	a.pause.Store(true)
-	done := make(chan error, 1)
-	go func() { _, err := m.RestoreBefore(r.TxnID); done <- err }()
-	select {
-	case <-a.read:
-	case err := <-done:
-		t.Fatalf("unexpected early return: %v", err)
-	case <-time.After(5 * time.Second):
-		close(a.resume)
-		t.Fatal("restore did not read")
-	}
 	_, err = m.Run([]Command{increment("x")})
-	close(a.resume)
-	restoreErr := <-done
-	if err != nil || !errors.Is(restoreErr, ErrHistoryChanged) || a.values["x"] != 2 || len(s.calls) != 2 {
-		t.Fatal(err, restoreErr, a.values, s.calls)
-	}
-}
-
-func TestHistoryPendingRequiresStore(t *testing.T) {
-	t.Chdir(t.TempDir())
-	a := &memoryAdapter{values: map[string]int{"x": 0}}
-	s := &archive{fail: true}
-	m := openHistory(t, a, s)
-	r, err := m.RunWithResult([]Command{increment("x")})
-	if err != nil || r.HistoryErr == nil {
-		t.Fatal(r, err)
-	}
-	if err = m.manager.Lock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = NewManager(a); !errors.Is(err, ErrIniManager) {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(".occ/"+r.TxnID+".jsonl", s.data[r.TxnID], 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = NewManager(a, Config{History: s}); !errors.Is(err, ErrIniManager) || a.values["x"] != 1 {
-		t.Fatal(err, a.values)
+	if !errors.Is(err, ErrCommit) || !errors.Is(err, io.ErrUnexpectedEOF) || a.writes != 0 {
+		t.Fatal(err, a.writes)
 	}
 }

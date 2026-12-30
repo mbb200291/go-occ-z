@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- Add opt-in transaction history, publication retries and checked
-  `RestoreBefore` for memory and Redis managers. Use keyed `occ.Config`
-  literals when upgrading. Drain pending journals before downgrading.
+- Add opt-in before-image history and `RestoreBefore` for memory and Redis managers.
+  Use keyed `occ.Config` literals. Store failures block target changes.
   See [transaction history](docs/history.md).
 
 - Add experimental [Redis Cluster coordination](redisocc/README.md#redis-cluster)

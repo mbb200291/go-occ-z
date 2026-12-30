@@ -64,7 +64,7 @@ func runHistoryWorker(t *testing.T, m occ.Manager) {
 	} else {
 		r, err = h.RunWithResult([]occ.Command{command(func(c occ.Context) (any, error) { return nil, c.SetData("x", "after") })})
 	}
-	if err != nil || r.HistoryErr != nil || !r.HistoryRecorded {
+	if err != nil || !r.HistoryRecorded {
 		t.Fatal(r, err)
 	}
 	fmt.Printf("id=%s\n", r.TxnID)
@@ -86,7 +86,7 @@ func TestHistoryLostFinish(t *testing.T) {
 	}
 	defer m.Lock.Close()
 	r, err := m.RunWithResult([]occ.Command{command(func(c occ.Context) (any, error) { return nil, c.SetData("x", "after") })})
-	if !errors.Is(err, ErrFinish) || !r.HistoryRecorded || r.HistoryErr != nil {
+	if !errors.Is(err, ErrFinish) || !r.HistoryRecorded {
 		t.Fatal(r, err)
 	}
 	if _, err = os.Stat(filepath.Join(string(dir), r.TxnID)); err != nil {
