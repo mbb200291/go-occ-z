@@ -14,6 +14,14 @@ var ErrRecoveryRequired = errors.New("occ: restart required for recovery")
 var ErrIniManager = errors.New("occ: create occ manager failed")
 var ErrIniTxn = errors.New("occ: init transaction failed")
 
+type Result struct {
+	TxnID    string
+	Outcomes []any
+	// HistoryRecorded means Write acknowledged the before image.
+	// Always check the transaction error before recording a successful ID.
+	HistoryRecorded bool
+}
+
 type Manager struct {
 	recoveryRequired atomic.Bool
 	RunMu            sync.RWMutex
@@ -72,6 +80,14 @@ func (mgr *Manager) Run(cmds []core.Command) ([]any, error) {
 func (mgr *Manager) RunExclusive(cmds []core.Command) ([]any, error) {
 	r, err := mgr.RunExclusiveWithResult(cmds)
 	return r.Outcomes, err
+}
+
+func (mgr *Manager) RestoreBefore(id string) (Result, error) {
+	cmd, err := core.LoadRestore(mgr.history, mgr.Adapter, id)
+	if err != nil {
+		return Result{}, err
+	}
+	return mgr.RunWithResult([]core.Command{cmd})
 }
 
 func (mgr *Manager) RunWithResult(cmds []core.Command) (Result, error) {
